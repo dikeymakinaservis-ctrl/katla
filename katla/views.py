@@ -1,0 +1,2065 @@
+"""Uc aracin (buku, profil, koni) arayuzleri."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import (
+    QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
+    QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
+    QDialog, QListWidget, QListWidgetItem, QTextEdit,
+)
+
+from . import theme
+from .core import (
+    MATERIALS, ProfileSegment, SingleBend, compute_cone, compute_profile, fmt,
+    material, min_flange, min_inside_radius, recommend_die, springback,
+)
+from .machine import Machine, get_machine, list_machines
+from .tooling import Tool, ToolType, ToolStyle, get_tool, get_tools_by_type, get_punches, get_dies, get_holders
+from .templates import (
+    TemplateCategory, TemplateParameter, ProjectTemplate,
+    TemplateManager, BatchItem, BatchJob, BatchProcessor,
+    create_standard_bend_template, create_u_channel_template,
+    create_omega_template, create_cone_template, create_batch_template,
+    BUILTIN_TEMPLATES,
+    get_template_manager, get_batch_processor,
+)
+from . import report
+from .preview import Bend3DView, BendPreview, ConePreview, MachineSimView, ProfilePreview
+from .widgets import Card, ComboField, Field, FieldRow, SectionLabel, StatTile, WarnBox, hline
+
+INCH = 25.4
+
+
+# Profil tiplerine gore parametre adlari
+_PROFILE_PARAMS: dict[str, list[str]] = {
+    "u_channel": ["base", "leg", "angle"],
+    "z_profile": ["base", "leg", "angle"],
+    "omega": ["base", "leg1", "leg2", "leg3", "angle"],
+    "corner_bend_l": ["leg_a", "leg_b", "angle"],
+    "j_profile": ["base", "leg_long", "leg_short", "angle"],
+    "hat_profile": ["base", "leg1", "leg2", "leg3", "angle"],
+    "c_profile": ["base", "leg", "flange", "angle"],
+}
+
+
+def _fill_profile_params(container: QVBoxLayout, profile_type: str) -> dict:
+    """Profil parametre alanlarini (yeniden) kurar. Açı: derece, 90° varsayilan."""
+    while container.count():
+        item = container.takeAt(0)
+        if item.widget():
+            item.widget().deleteLater()
+
+    fields = {}
+    for name in _PROFILE_PARAMS.get(profile_type, ["base", "leg", "angle"]):
+        if name == "angle":
+            field = Field("Açı", "°", 90.0, 1)
+        else:
+            field = Field(name.capitalize(), "mm", 50.0, 1)
+        fields[name] = field
+        container.addWidget(field)
+    return fields
+
+
+def _csv_value(text: str):
+    """CSV metnini sayiya/bool'a cevirir; olmazsa metni dondurur."""
+    low = text.lower()
+    if low in ("true", "evet"):
+        return True
+    if low in ("false", "hayir", "hayır"):
+        return False
+    try:
+        return int(text)
+    except ValueError:
+        pass
+    try:
+        return float(text.replace(",", "."))
+    except ValueError:
+        return text
+
+
+def _card_with_title(title: str, subtitle: str = "") -> tuple[Card, QVBoxLayout, QVBoxLayout]:
+    card = Card()
+    outer = QVBoxLayout(card)
+    outer.setContentsMargins(18, 16, 18, 16)
+    outer.setSpacing(12)
+
+    head = QVBoxLayout()
+    head.setSpacing(2)
+    title_label = QLabel(title)
+    title_label.setObjectName("title")
+    head.addWidget(title_label)
+    if subtitle:
+        sub = QLabel(subtitle)
+        sub.setObjectName("mute")
+        sub.setWordWrap(True)
+        sub.setStyleSheet("font-size: 11px;")
+        head.addWidget(sub)
+    outer.addLayout(head)
+    outer.addWidget(hline())
+
+    body = QVBoxLayout()
+    body.setSpacing(12)
+    outer.addLayout(body)
+    return card, outer, body
+
+
+# ===========================================================================
+# Tool Secim Dialogu - Ponson/Kalıp/Tutucu seçimi görsel ve ölçü ile
+# ===========================================================================
+
+class ToolSelectorDialog(QDialog):
+    """Takım seçme dialogu - görsel ve ölçüler ile."""
+
+    def __init__(self, parent, title, tools, tool_type="punch"):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setMinimumSize(700, 500)
+        self.selected_tool = None
+        self.tools = tools
+        self.tool_type = tool_type
+        self._build()
+
+    def _build(self):
+        layout = QVBoxLayout(self)
+
+        left = QVBoxLayout()
+        left.addWidget(QLabel("Mevcut Takımlar:"))
+        self.list_widget = QListWidget()
+        self.list_widget.setMinimumWidth(250)
+        self.list_widget.currentItemChanged.connect(self._on_item_changed)
+        for tool in self.tools:
+            item = QListWidgetItem(f"{tool.code} - {tool.name}")
+            item.setData(Qt.ItemDataRole.UserRole, tool)
+            self.list_widget.addItem(item)
+        left.addWidget(self.list_widget)
+        layout.addLayout(left, 1)
+
+        splitter_line = QFrame()
+        splitter_line.setFrameShape(QFrame.Shape.VLine)
+        splitter_line.setFrameShadow(QFrame.Shadow.Sunken)
+
+        right = QVBoxLayout()
+        right.addWidget(QLabel("Takım Detayları:"))
+
+        self.detail_text = QTextEdit()
+        self.detail_text.setReadOnly(True)
+        self.detail_text.setMinimumHeight(200)
+        right.addWidget(self.detail_text)
+
+        self.image_label = QLabel()
+        self.image_label.setFixedSize(200, 200)
+        self.image_label.setStyleSheet("border: 1px solid #ccc; background: #fafafa;")
+        self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        right.addWidget(self.image_label)
+
+        right.addStretch(1)
+        layout.addLayout(right, 1)
+
+        btn_layout = QHBoxLayout()
+        btn_layout.addStretch(1)
+        btn_sec = QPushButton("Seç")
+        btn_sec.setObjectName("primary")
+        btn_sec.clicked.connect(self.accept)
+        btn_iptal = QPushButton("İptal")
+        btn_iptal.clicked.connect(self.reject)
+        btn_layout.addWidget(btn_sec)
+        btn_layout.addWidget(btn_iptal)
+        layout.addLayout(btn_layout)
+
+    def _on_item_changed(self, current, previous):
+        if current is None:
+            return
+        tool = current.data(Qt.ItemDataRole.UserRole)
+        self.selected_tool = tool
+        self._show_detail(tool)
+        self._draw_tool(tool)
+
+    def _show_detail(self, tool: Tool):
+        lines = [
+            f"<b>Kod:</b> {tool.code}",
+            f"<b>Ad:</b> {tool.name}",
+            f"<b>Tür:</b> {tool.tool_type.value}",
+            f"<b>Stil:</b> {tool.style.value}",
+            f"<b>Üretici:</b> {tool.manufacturer}",
+            "",
+        ]
+        if tool.tool_type == ToolType.PUNCH:
+            lines += [
+                f"<b>Yükseklik:</b> {tool.height} mm",
+                f"<b>Genişlik:</b> {tool.width} mm",
+                f"<b>Uzunluk:</b> {tool.length} mm",
+                f"<b>Açı:</b> {tool.angle}°",
+                f"<b>Uç Yarıçapı:</b> {tool.tip_r} mm",
+                f"<b>Omuz Yarıçapı:</b> {tool.shoulder_r} mm",
+                f"<b>Ponson Türü:</b> {tool.punch_type}",
+                f"<b>Tip Açısı:</b> {tool.tip_angle}°",
+            ]
+            if tool.gooseneck_depth > 0:
+                lines.append(f"<b>Göz Derinliği:</b> {tool.gooseneck_depth} mm")
+                lines.append(f"<b>Göz Yonu:</b> {tool.gooseneck_side}")
+            if tool.offset_distance > 0:
+                lines.append(f"<b>Ofset:</b> {tool.offset_distance} mm")
+        elif tool.tool_type == ToolType.DIE:
+            lines += [
+                f"<b>Yükseklik:</b> {tool.height} mm",
+                f"<b>Genişlik:</b> {tool.width} mm",
+                f"<b>Uzunluk:</b> {tool.length} mm",
+                f"<b>V Açığı:</b> {tool.v_opening} mm",
+                f"<b>Açı:</b> {tool.die_angle}°",
+                f"<b>Kalıp Türü:</b> {tool.die_type}",
+            ]
+            if tool.second_v > 0:
+                lines.append(f"<b>İkinci V:</b> {tool.second_v} mm")
+        elif tool.tool_type == ToolType.HOLDER:
+            lines += [
+                f"<b>Yükseklik:</b> {tool.height} mm",
+                f"<b>Genişlik:</b> {tool.width} mm",
+                f"<b>Uzunluk:</b> {tool.length} mm",
+                f"<b>Tutucu Türü:</b> {tool.holder_type}",
+                f"<b>Kleme Stili:</b> {tool.clamp_style}",
+            ]
+        lines += [
+            "",
+            f"<b>Max Tonaj/m:</b> {tool.max_tonnage_per_m} kN/m" if tool.max_tonnage_per_m > 0 else "",
+            f"<b>Min Flans:</b> {tool.min_flange} mm" if tool.min_flange > 0 else "",
+            f"<b>Açıklama:</b> {tool.description}" if tool.description else "",
+        ]
+        self.detail_text.setHtml("<br>".join([l for l in lines if l]))
+
+    def _draw_tool(self, tool: Tool):
+        from PySide6.QtSvg import QSvgRenderer
+        from PySide6.QtGui import QPixmap, QPainter
+        from PySide6.QtCore import QByteArray, QSize, Qt
+
+        if tool.tool_type == ToolType.PUNCH:
+            svg = self._punch_svg(tool)
+        elif tool.tool_type == ToolType.DIE:
+            svg = self._die_svg(tool)
+        else:
+            svg = self._holder_svg(tool)
+
+        renderer = QSvgRenderer(QByteArray(svg.encode('utf-8')))
+        pixmap = QPixmap(QSize(200, 200))
+        pixmap.fill(Qt.GlobalColor.white)
+        painter = QPainter(pixmap)
+        renderer.render(painter)
+        painter.end()
+        self.image_label.setPixmap(pixmap.scaled(self.image_label.size(), Qt.AspectRatioMode.KeepAspectRatio))
+
+    def _punch_svg(self, tool: Tool) -> str:
+        h = max(40, min(200, tool.height / 3))
+        w = max(20, min(80, tool.width * 4))
+        tip_r = max(2, tool.tip_r * 3)
+        cx, cy = 100, 100
+        return f"""<svg width="200" height="200" xmlns="http://www.w3.org/2000/svg">
+        <rect x="{cx-w/2}" y="{cy-h}" width="{w}" height="{h}" fill="#4EA8FF" stroke="#0F6CBD" stroke-width="2"/>
+        <polygon points="{cx-w/2-tip_r},{cy-h} {cx},{cy-h-tip_r*2} {cx+w/2+tip_r},{cy-h}" fill="#0F6CBD" stroke="#0F6CBD"/>
+        <text x="{cx}" y="{cy+h+20}" text-anchor="middle" font-size="12" fill="#333">{tool.code}</text>
+        <text x="{cx}" y="{cy+h+35}" text-anchor="middle" font-size="10" fill="#666">{tool.angle}°</text>
+        </svg>"""
+
+    def _die_svg(self, tool: Tool) -> str:
+        h = max(40, min(200, tool.height / 3))
+        w = max(40, min(160, tool.v_opening * 5))
+        cx, cy = 100, 100
+        return f"""<svg width="200" height="200" xmlns="http://www.w3.org/2000/svg">
+        <rect x="{cx-w/2}" y="{cy-h/2}" width="{w}" height="{h}" fill="#A78BFA" stroke="#7A5CF0" stroke-width="2"/>
+        <path d="M{cx-w/2},{cy} L{cx},{cy-h/2} L{cx+w/2},{cy} Z" fill="#7A5CF0" opacity="0.3"/>
+        <text x="{cx}" y="{cy+h/2+25}" text-anchor="middle" font-size="12" fill="#333">{tool.code}</text>
+        <text x="{cx}" y="{cy+h/2+40}" text-anchor="middle" font-size="10" fill="#666">V{tool.v_opening}</text>
+        </svg>"""
+
+    def _holder_svg(self, tool: Tool) -> str:
+        h = max(40, min(200, tool.height / 3))
+        w = max(60, min(200, tool.width / 4))
+        cx, cy = 100, 100
+        return f"""<svg width="200" height="200" xmlns="http://www.w3.org/2000/svg">
+        <rect x="{cx-w/2}" y="{cy-h/2}" width="{w}" height="{h}" fill="#38E1B0" stroke="#0F6CBD" stroke-width="2"/>
+        <text x="{cx}" y="{cy+h/2+25}" text-anchor="middle" font-size="12" fill="#333">{tool.code}</text>
+        <text x="{cx}" y="{cy+h/2+40}" text-anchor="middle" font-size="10" fill="#666">{tool.holder_type}</text>
+        </svg>"""
+
+
+# ===========================================================================
+# Buku sekmesi
+# ===========================================================================
+
+class BendTab(QWidget):
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._unit = "mm"
+        self._selected_punch = None
+        self._selected_die = None
+        self._selected_upper_holder = None
+        self._selected_lower_holder = None
+        self._build()
+        self.refresh()
+
+    # ------------------------------------------------------------------
+    def _build(self) -> None:
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(16)
+
+        # --- sol panel -------------------------------------------------
+        left = QVBoxLayout()
+        left.setSpacing(14)
+
+        card, _outer, body = _card_with_title(
+            "Girdiler", "Malzeme, kalıp ve ölçüleri girin; sonuçlar anında güncellenir.")
+
+        self.mat = ComboField("Malzeme", list(MATERIALS.keys()))
+        body.addWidget(self.mat)
+
+        # ----- Takim secimi - Ayrı dialoglar ile -----
+        tool_card = Card()
+        tool_card.setObjectName("cardHi")
+        tool_layout = QVBoxLayout(tool_card)
+        tool_layout.setContentsMargins(0, 0, 0, 0)
+        tool_layout.setSpacing(8)
+
+        tool_header = QHBoxLayout()
+        tool_header.setContentsMargins(0, 0, 0, 0)
+        tool_header.setSpacing(4)
+        tool_label = QLabel("TAKIM SECIMI")
+        tool_label.setObjectName("section")
+        tool_header.addWidget(tool_label)
+        tool_header.addStretch(1)
+        tool_layout.addLayout(tool_header)
+
+        tool_row1 = QHBoxLayout()
+        tool_row1.setSpacing(10)
+
+        # Ponson seç butonu
+        self.punch_btn = QPushButton("Ponson Seç")
+        self.punch_btn.setObjectName("primary")
+        self.punch_btn.setMinimumWidth(120)
+        self.punch_btn.clicked.connect(lambda: self._select_tool("punch"))
+        self.punch_label = QLabel("Seçilmedi")
+        self.punch_label.setObjectName("mute")
+        self.punch_label.setStyleSheet("font-size: 11px; font-weight: 600;")
+
+        # Kalıp seç butonu
+        self.die_btn = QPushButton("Kalıp Seç")
+        self.die_btn.setObjectName("primary")
+        self.die_btn.setMinimumWidth(120)
+        self.die_btn.clicked.connect(lambda: self._select_tool("die"))
+        self.die_label = QLabel("Seçilmedi")
+        self.die_label.setObjectName("mute")
+        self.die_label.setStyleSheet("font-size: 11px; font-weight: 600;")
+
+        tool_row1.addWidget(self.punch_btn, 1)
+        tool_row1.addWidget(self.punch_label, 1)
+        tool_row1.addWidget(self.die_btn, 1)
+        tool_row1.addWidget(self.die_label, 1)
+        tool_layout.addLayout(tool_row1)
+
+        tool_row2 = QHBoxLayout()
+        tool_row2.setSpacing(10)
+
+        self.upper_holder_btn = QPushButton("Üst Tutucu")
+        self.upper_holder_btn.setObjectName("ghost")
+        self.upper_holder_btn.clicked.connect(lambda: self._select_tool("upper_holder"))
+        self.upper_holder_label = QLabel("Seçilmedi")
+        self.upper_holder_label.setObjectName("mute")
+        self.upper_holder_label.setStyleSheet("font-size: 11px;")
+
+        self.lower_holder_btn = QPushButton("Alt Tutucu")
+        self.lower_holder_btn.setObjectName("ghost")
+        self.lower_holder_btn.clicked.connect(lambda: self._select_tool("lower_holder"))
+        self.lower_holder_label = QLabel("Seçilmedi")
+        self.lower_holder_label.setObjectName("mute")
+        self.lower_holder_label.setStyleSheet("font-size: 11px;")
+
+        tool_row2.addWidget(self.upper_holder_btn, 1)
+        tool_row2.addWidget(self.upper_holder_label, 1)
+        tool_row2.addWidget(self.lower_holder_btn, 1)
+        tool_row2.addWidget(self.lower_holder_label, 1)
+        tool_layout.addLayout(tool_row2)
+
+        body.addWidget(tool_card)
+
+        self.thickness = Field("Kalınlık (t)", "mm", 3.0, 2)
+        self.v_die = Field("V kalıp genişliği", "mm", 24.0, 1)
+        body.addWidget(FieldRow(self.thickness, self.v_die))
+
+        self.radius = Field("İç yarıçap (R)", "mm", 3.0, 2)
+        self.angle = Field("Büküm açısı", "°", 90.0, 1)
+        body.addWidget(FieldRow(self.radius, self.angle))
+
+        self.leg_a = Field("Kenar A", "mm", 50.0, 1)
+        self.leg_b = Field("Kenar B", "mm", 50.0, 1)
+        body.addWidget(FieldRow(self.leg_a, self.leg_b))
+
+        self.bend_len = Field("Büküm boyu", "m", 1.0, 2)
+
+        hint = QLabel("Kenar ölçüleri dış ölçü (kalıp köşesine kadar) alınır.")
+        hint.setObjectName("mute")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("font-size: 11px;")
+        body.addWidget(self.bend_len)
+        body.addWidget(hint)
+
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        self.suggest_btn = QPushButton("V kalıbı öner")
+        self.suggest_btn.setObjectName("primary")
+        self.suggest_btn.clicked.connect(self._suggest_die)
+        self.reset_btn = QPushButton("Sıfırla")
+        self.reset_btn.setObjectName("ghost")
+        self.reset_btn.clicked.connect(self._reset)
+        actions.addWidget(self.suggest_btn)
+        actions.addWidget(self.reset_btn)
+        actions.addStretch(1)
+        body.addLayout(actions)
+
+        body.addStretch(1)
+        left.addWidget(card, 1)
+        root.addLayout(left, 0)
+
+        # --- sag panel --------------------------------------------------
+        right = QVBoxLayout()
+        right.setSpacing(14)
+
+        stats = QGridLayout()
+        stats.setSpacing(12)
+        self.t_flat = StatTile("AÇINIM (DÜZ BOY)", "mm", theme.OK)
+        self.t_ba = StatTile("BÜKÜM PAYI (BA)", "mm", theme.ACCENT)
+        self.t_bd = StatTile("KESİNTİ (BD)", "mm", theme.VIOLET)
+        self.t_ton = StatTile("TONAJ", "t/m", theme.WARN)
+        stats.addWidget(self.t_flat, 0, 0)
+        stats.addWidget(self.t_ba, 0, 1)
+        stats.addWidget(self.t_bd, 0, 2)
+        stats.addWidget(self.t_ton, 0, 3)
+
+        self.s_k = StatTile("K FAKTÖRÜ", "", theme.TEXT_DIM, big=False)
+        self.s_min = StatTile("EN KÜÇÜK KENAR", "mm", theme.TEXT_DIM, big=False)
+        self.s_rmin = StatTile("EN KÜÇÜK İÇ R", "mm", theme.TEXT_DIM, big=False)
+        self.s_spring = StatTile("YAY GERİ (TAHMİN)", "°", theme.TEXT_DIM, big=False)
+        stats.addWidget(self.s_k, 1, 0)
+        stats.addWidget(self.s_min, 1, 1)
+        stats.addWidget(self.s_rmin, 1, 2)
+        stats.addWidget(self.s_spring, 1, 3)
+        right.addLayout(stats)
+
+        prev_card = Card()
+        prev_layout = QVBoxLayout(prev_card)
+        prev_layout.setContentsMargins(14, 12, 14, 12)
+        prev_layout.setSpacing(8)
+        head = QHBoxLayout()
+        head.addWidget(SectionLabel("Kesit ve açınım"))
+        head.addStretch(1)
+        self.die_hint = QLabel("")
+        self.die_hint.setObjectName("mute")
+        self.die_hint.setStyleSheet("font-size: 11px;")
+        head.addWidget(self.die_hint)
+
+        self.view_btns: list[QPushButton] = []
+        for i, label in enumerate(("2B", "3B")):
+            btn = QPushButton(label)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setFixedSize(38, 26)
+            btn.clicked.connect(lambda _c=False, idx=i: self._set_view(idx))
+            head.addWidget(btn)
+            self.view_btns.append(btn)
+        prev_layout.addLayout(head)
+
+        self.preview = BendPreview()
+        self.preview3d = Bend3DView()
+        self.view_stack = QStackedWidget()
+        self.view_stack.addWidget(self.preview)
+        self.view_stack.addWidget(self.preview3d)
+        prev_layout.addWidget(self.view_stack, 1)
+        self._set_view(0)
+        right.addWidget(prev_card, 1)
+
+        self.warn_card = Card()
+        warn_layout = QVBoxLayout(self.warn_card)
+        warn_layout.setContentsMargins(14, 12, 14, 12)
+        warn_layout.setSpacing(6)
+        warn_layout.addWidget(SectionLabel("Kontroller"))
+        self.warns = WarnBox()
+        warn_layout.addWidget(self.warns)
+        right.addWidget(self.warn_card, 0)
+
+        root.addLayout(right, 1)
+
+        for field in (self.thickness, self.v_die, self.radius, self.angle,
+                      self.leg_a, self.leg_b, self.bend_len):
+            field.valueChanged.connect(lambda _v: self.refresh())
+        self.mat.currentIndexChanged.connect(lambda _i: self.refresh())
+
+    # ------------------------------------------------------------------
+    def _set_view(self, index: int) -> None:
+        self.view_stack.setCurrentIndex(index)
+        active = (
+            f"QPushButton {{ background: {theme.ACCENT}; color: #04121F; border: none;"
+            f" border-radius: 6px; font-weight: 700; font-size: 10px; }}"
+        )
+        idle = (
+            f"QPushButton {{ background: transparent; color: {theme.TEXT_DIM};"
+            f" border: 1px solid {theme.BORDER}; border-radius: 6px; font-size: 10px; }}"
+            f"QPushButton:hover {{ color: {theme.TEXT}; }}"
+        )
+        for i, btn in enumerate(self.view_btns):
+            btn.setStyleSheet(active if i == index else idle)
+
+    def _reset(self) -> None:
+        self.mat.set_current_text("S235 Yumusak Celik")
+        self.thickness.set_value(3.0)
+        self.v_die.set_value(24.0)
+        self.radius.set_value(3.0)
+        self.angle.set_value(90.0)
+        self.leg_a.set_value(50.0)
+        self.leg_b.set_value(50.0)
+        self.bend_len.set_value(1.0)
+        self.punch_btn.setText("Ponson Seç")
+        self.punch_label.setText("Seçilmedi")
+        self.die_btn.setText("Kalıp Seç")
+        self.die_label.setText("Seçilmedi")
+        self.upper_holder_btn.setText("Üst Tutucu")
+        self.upper_holder_label.setText("Seçilmedi")
+        self.lower_holder_btn.setText("Alt Tutucu")
+        self.lower_holder_label.setText("Seçilmedi")
+        self._selected_punch = None
+        self._selected_die = None
+        self._selected_upper_holder = None
+        self._selected_lower_holder = None
+        self.refresh()
+
+    def _select_tool(self, tool_type: str):
+        """Takım seçme dialogu açar."""
+        from .tooling import get_punches, get_dies, get_holders
+
+        if tool_type == "punch":
+            tools = get_punches(ToolStyle.PROMECAM)
+            dlg = ToolSelectorDialog(self, "Ponson Seç", tools, "punch")
+            if dlg.exec():
+                self._selected_punch = dlg.selected_tool
+                self.punch_btn.setText(f"Ponson: {self._selected_punch.code}")
+                self.punch_label.setText(f"{self._selected_punch.name} ({self._selected_punch.length:.0f}mm, {self._selected_punch.angle}°)")
+        elif tool_type == "die":
+            tools = get_dies(ToolStyle.PROMECAM)
+            dlg = ToolSelectorDialog(self, "Kalıp Seç", tools, "die")
+            if dlg.exec():
+                self._selected_die = dlg.selected_tool
+                self.die_btn.setText(f"Kalıp: {self._selected_die.code}")
+                self.die_label.setText(f"{self._selected_die.name} (V{self._selected_die.v_opening}, {self._selected_die.length:.0f}mm)")
+        elif tool_type == "upper_holder":
+            tools = get_holders(ToolStyle.PROMECAM)
+            dlg = ToolSelectorDialog(self, "Üst Tutucu Seç", tools, "holder")
+            if dlg.exec():
+                self._selected_upper_holder = dlg.selected_tool
+                self.upper_holder_btn.setText(f"Üst: {self._selected_upper_holder.code}")
+                self.upper_holder_label.setText(f"{self._selected_upper_holder.name} ({self._selected_upper_holder.length:.0f}mm)")
+        elif tool_type == "lower_holder":
+            tools = get_holders(ToolStyle.PROMECAM)
+            dlg = ToolSelectorDialog(self, "Alt Tutucu Seç", tools, "holder")
+            if dlg.exec():
+                self._selected_lower_holder = dlg.selected_tool
+                self.lower_holder_btn.setText(f"Alt: {self._selected_lower_holder.code}")
+                self.lower_holder_label.setText(f"{self._selected_lower_holder.name} ({self._selected_lower_holder.length:.0f}mm)")
+
+    def selected_tool_codes(self) -> tuple[str, str]:
+        """Secili ponsan ve kalip kodlarini dondurur; secili yoksa bos."""
+        return (self._selected_punch.code if self._selected_punch else "",
+                self._selected_die.code if self._selected_die else "")
+
+    def _suggest_die(self) -> None:
+        t = self.thickness.value()
+        options = recommend_die(t)
+        if options:
+            ideal = min(options, key=lambda v: abs(v - 8 * t))
+            self.v_die.set_value(ideal)
+            # Die combodan uygun V aciligina uygun olanı seç
+            die_names = [t.display_name() for t in get_dies(ToolStyle.PROMECAM)]
+            matching = [n for n in die_names if f"V{ideal:.0f}" in n]
+            if matching:
+                self.die_combo.set_current_text(matching[0])
+            self.refresh()
+
+    # ------------------------------------------------------------------
+    def _unit_factor(self) -> float:
+        return 1.0 if self._unit == "mm" else 1.0 / INCH
+
+    def set_unit(self, unit: str) -> None:
+        if unit == self._unit:
+            return
+        # hedef birim mm ise degerler 25.4 ile carpilir, ince ise bolunur
+        factor = INCH if unit == "mm" else 1.0 / INCH
+        suffix = "mm" if unit == "mm" else "in"
+        for field in (self.thickness, self.v_die, self.radius, self.leg_a, self.leg_b):
+            value = field.value() * factor
+            field.set_unit(suffix)
+            field.set_decimals(4 if unit != "mm" else field.base_decimals)
+            field.set_value(value)
+        self._unit = unit
+        self._apply_preview_units()
+        self.refresh()
+
+    def _apply_preview_units(self) -> None:
+        suffix = "mm" if self._unit == "mm" else "in"
+        self.preview.set_units(1.0 / self._to_mm(), suffix)
+        self.preview3d.set_units(1.0 / self._to_mm(), suffix)
+
+    def _to_mm(self) -> float:
+        return 1.0 if self._unit == "mm" else INCH
+
+    def current(self) -> SingleBend:
+        """Girdileri mm'ye cevirip hesaplar (tonaj formulu mm ister)."""
+        m = self._to_mm()
+        # Secilen punch/die kodlarini al
+        punch_code, die_code = self.selected_tool_codes()
+
+        return SingleBend(
+            material=self.mat.current_text(),
+            thickness=max(0.0, self.thickness.value() * m),
+            v_die=max(0.0, self.v_die.value() * m),
+            radius=max(0.0, self.radius.value() * m),
+            angle=max(0.0, min(180.0, self.angle.value())),
+            leg_a=max(0.0, self.leg_a.value() * m),
+            leg_b=max(0.0, self.leg_b.value() * m),
+            length_m=max(0.0, self.bend_len.value()),
+            punch_code=punch_code,
+            die_code=die_code,
+        ).compute()
+
+    def export_pdf(self, path: str) -> None:
+        report.export_bend(path, self.current())
+
+    def refresh(self) -> None:
+        bend = self.current()
+        k = 1.0 / self._to_mm()
+        suffix = "mm" if self._unit == "mm" else "in"
+
+        self.t_flat.set_value(fmt(bend.flat * k, 2), suffix)
+        self.t_ba.set_value(fmt(bend.allowance * k, 2), suffix)
+        self.t_bd.set_value(fmt(bend.deduction * k, 2), suffix)
+        self.t_ton.set_value(fmt(bend.tonnage_t * max(1e-9, self.bend_len.value()), 1), "t")
+
+        self.s_k.set_value(fmt(bend.k, 3))
+        self.s_min.set_value(fmt(bend.min_flange * k, 1), suffix)
+        self.s_rmin.set_value(fmt(bend.r_min * k, 2), suffix)
+        self.s_spring.set_value(fmt(bend.springback_deg, 2), "°")
+
+        t_mm = self.thickness.value() * self._to_mm()
+        options = recommend_die(t_mm)
+        if options:
+            self.die_hint.setText(
+                "Önerilen V: " + ", ".join(fmt(v * k, 0) for v in options) + f" {suffix}")
+
+        self.warns.set_warnings(bend.warnings)
+        self.warn_card.setVisible(bool(bend.warnings))
+        self.preview.set_bend(bend)
+        self.preview3d.set_bend(bend)
+
+
+# ===========================================================================
+# Profil sekmesi
+# ===========================================================================
+
+class _SegmentRow(QWidget):
+    removed = Signal(object)
+
+    def __init__(self, index: int, length: float, angle: float,
+                 parent: QWidget | None = None):
+        super().__init__(parent)
+        self.index = index
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+
+        self.length = Field(f"Kenar {index + 1}", "mm", length, 1)
+        self.angle = Field("Büküm", "°", angle, 1)
+        layout.addWidget(self.length, 1)
+        layout.addWidget(self.angle, 1)
+
+        self.remove_btn = QPushButton("✕")
+        self.remove_btn.setObjectName("danger")
+        self.remove_btn.setFixedWidth(28)
+        self.remove_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.remove_btn.clicked.connect(lambda: self.removed.emit(self))
+        layout.addWidget(self.remove_btn, 0, Qt.AlignmentFlag.AlignBottom)
+
+
+class ProfileTab(QWidget):
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._unit = "mm"
+        self._rows: list[_SegmentRow] = []
+        self._build()
+        self._seed()
+        self.refresh()
+
+    # ------------------------------------------------------------------
+    def _build(self) -> None:
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(16)
+
+        # --- sol: kenar listesi ----------------------------------------
+        left = QVBoxLayout()
+        left.setSpacing(14)
+
+        setup_card, _o, setup_body = _card_with_title(
+            "Malzeme ve kalıp", "Tüm kenarlar için ortak değerler.")
+        self.mat = ComboField("Malzeme", list(MATERIALS.keys()))
+        setup_body.addWidget(self.mat)
+        self.thickness = Field("Kalınlık (t)", "mm", 2.0, 2)
+        self.v_die = Field("V kalıp", "mm", 16.0, 1)
+        self.radius = Field("İç yarıçap (R)", "mm", 2.0, 2)
+        setup_body.addWidget(FieldRow(self.thickness, self.v_die))
+        setup_body.addWidget(self.radius)
+        setup_body.addStretch(1)
+        left.addWidget(setup_card, 0)
+
+        seg_card, _o2, seg_body = _card_with_title(
+            "Kenarlar", "Kenar uzunluğu ve ardından gelen büküm açısı.")
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        scroll.viewport().setStyleSheet("background: transparent;")
+        holder = QWidget()
+        holder.setStyleSheet("background: transparent;")
+        self.rows_layout = QVBoxLayout(holder)
+        self.rows_layout.setContentsMargins(0, 0, 4, 0)
+        self.rows_layout.setSpacing(10)
+        self.rows_layout.addStretch(1)
+        scroll.setWidget(holder)
+        seg_body.addWidget(scroll, 1)
+
+        row_actions = QHBoxLayout()
+        add_btn = QPushButton("+ Kenar ekle")
+        add_btn.setObjectName("primary")
+        add_btn.clicked.connect(self._add_row)
+        row_actions.addWidget(add_btn)
+        row_actions.addStretch(1)
+        seg_body.addLayout(row_actions)
+        left.addWidget(seg_card, 1)
+
+        root.addLayout(left, 0)
+
+        # --- sag --------------------------------------------------------
+        right = QVBoxLayout()
+        right.setSpacing(14)
+
+        stats = QGridLayout()
+        stats.setSpacing(12)
+        self.t_flat = StatTile("TOPLAM AÇINIM", "mm", theme.OK)
+        self.t_bends = StatTile("BÜKÜM SAYISI", "adet", theme.ACCENT)
+        self.t_ded = StatTile("TOPLAM KESİNTİ", "mm", theme.VIOLET)
+        stats.addWidget(self.t_flat, 0, 0)
+        stats.addWidget(self.t_bends, 0, 1)
+        stats.addWidget(self.t_ded, 0, 2)
+        right.addLayout(stats)
+
+        prev_card = Card()
+        prev_layout = QVBoxLayout(prev_card)
+        prev_layout.setContentsMargins(14, 12, 14, 12)
+        prev_layout.addWidget(SectionLabel("Katlanmış profil ve açınım"))
+        self.preview = ProfilePreview()
+        prev_layout.addWidget(self.preview, 1)
+        right.addWidget(prev_card, 1)
+
+        self.warn_card = Card()
+        warn_layout = QVBoxLayout(self.warn_card)
+        warn_layout.setContentsMargins(14, 12, 14, 12)
+        warn_layout.setSpacing(6)
+        warn_layout.addWidget(SectionLabel("Kontroller"))
+        self.warns = WarnBox()
+        warn_layout.addWidget(self.warns)
+        right.addWidget(self.warn_card, 0)
+
+        root.addLayout(right, 1)
+
+        for field in (self.thickness, self.v_die, self.radius):
+            field.valueChanged.connect(lambda _v: self.refresh())
+        self.mat.currentIndexChanged.connect(lambda _i: self.refresh())
+
+    # ------------------------------------------------------------------
+    def _seed(self) -> None:
+        for length, angle in ((60, 90), (40, 90), (60, 0)):
+            self._append(length, angle)
+
+    def _append(self, length: float, angle: float) -> None:
+        row = _SegmentRow(len(self._rows), length, angle)
+        row.removed.connect(self._remove_row)
+        row.length.valueChanged.connect(lambda _v: self.refresh())
+        row.angle.valueChanged.connect(lambda _v: self.refresh())
+        self._rows.append(row)
+        self.rows_layout.insertWidget(self.rows_layout.count() - 1, row)
+
+    def _add_row(self) -> None:
+        angle = 0.0 if self._rows else 90.0
+        self._append(40.0, angle)
+        if len(self._rows) > 1:
+            self._rows[-2].angle.set_value(90.0)
+        self.refresh()
+
+    def _remove_row(self, row: _SegmentRow) -> None:
+        if len(self._rows) <= 1:
+            return
+        self._rows.remove(row)
+        self.rows_layout.removeWidget(row)
+        row.setParent(None)
+        row.deleteLater()
+        self._reindex()
+        self.refresh()
+
+    def _reindex(self) -> None:
+        for i, row in enumerate(self._rows):
+            row.index = i
+            row.length.set_suffix(f"Kenar {i + 1}")
+
+    def set_unit(self, unit: str) -> None:
+        if unit == self._unit:
+            return
+        factor = INCH if unit == "mm" else 1.0 / INCH
+        suffix = "mm" if unit == "mm" else "in"
+        for field in (self.thickness, self.v_die, self.radius):
+            value = field.value() * factor
+            field.set_unit(suffix)
+            field.set_decimals(4 if unit != "mm" else field.base_decimals)
+            field.set_value(value)
+        for row in self._rows:
+            value = row.length.value() * factor
+            row.length.set_unit(suffix)
+            row.length.set_decimals(4 if unit != "mm" else row.length.base_decimals)
+            row.length.set_value(value)
+        self._unit = unit
+        self.refresh()
+
+    def _to_mm(self) -> float:
+        return 1.0 if self._unit == "mm" else INCH
+
+    def segments(self) -> list[ProfileSegment]:
+        """Kenarlari mm'ye cevirip dondurur (hesap her zaman mm)."""
+        m = self._to_mm()
+        segs: list[ProfileSegment] = []
+        for i, row in enumerate(self._rows):
+            is_last = i == len(self._rows) - 1
+            angle = 0.0 if is_last else max(1.0, min(179.0, row.angle.value()))
+            segs.append(ProfileSegment(max(0.0, row.length.value() * m), angle))
+        return segs
+
+    def export_pdf(self, path: str) -> None:
+        segs = self.segments()
+        m = self._to_mm()
+        res = compute_profile(
+            segs, self.mat.current_text(),
+            max(0.01, self.thickness.value() * m),
+            max(0.0, self.radius.value() * m),
+            max(0.0, self.v_die.value() * m),
+        )
+        report.export_profile(path, res, segs, self.mat.current_text(),
+                              max(0.01, self.thickness.value() * m),
+                              max(0.0, self.radius.value() * m),
+                              max(0.0, self.v_die.value() * m))
+
+    def refresh(self) -> None:
+        segs = self.segments()
+        m = self._to_mm()
+        k = 1.0 / m
+        suffix = "mm" if self._unit == "mm" else "in"
+        res = compute_profile(
+            segs, self.mat.current_text(),
+            max(0.01, self.thickness.value() * m),
+            max(0.0, self.radius.value() * m),
+            max(0.0, self.v_die.value() * m),
+        )
+        self.t_flat.set_value(fmt(res.flat * k, 1), suffix)
+        self.t_bends.set_value(str(res.bends), "adet")
+        self.t_ded.set_value(fmt(sum(res.deductions) * k, 1), suffix)
+        self.warns.set_warnings(res.warnings)
+        self.warn_card.setVisible(bool(res.warnings))
+        self.preview.set_profile(res, segs, max(0.01, self.thickness.value() * m))
+
+
+# ===========================================================================
+# Koni sekmesi
+# ===========================================================================
+
+class ConeTab(QWidget):
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._unit = "mm"
+        self._build()
+        self.refresh()
+
+    def _build(self) -> None:
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(16)
+
+        left = QVBoxLayout()
+        left.setSpacing(14)
+
+        card, _o, body = _card_with_title(
+            "Kesik koni", "Sac kalınlığı nötr çapa göre düşülür.")
+        self.d1 = Field("Büyük çap (D1)", "mm", 300.0, 1)
+        self.d2 = Field("Küçük çap (D2)", "mm", 150.0, 1)
+        body.addWidget(self.d1)
+        body.addWidget(self.d2)
+        self.h = Field("Yükseklik (H)", "mm", 200.0, 1)
+        self.t = Field("Kalınlık (t)", "mm", 1.5, 2)
+        body.addWidget(FieldRow(self.h, self.t))
+        self.pieces = Field("Parça sayısı", "adet", 1, 0)
+        self.ref = ComboField("Ölçü referansı", ["Dış ölçü", "İç ölçü"])
+        body.addWidget(FieldRow(self.pieces, self.ref))
+        body.addStretch(1)
+        left.addWidget(card, 0)
+
+        note = QLabel("Açınım, sacın nötr ekseni üzerinden hesaplanır; "
+                      "kesim payı için kenar boşluğu eklemeyi unutmayın.")
+        note.setObjectName("mute")
+        note.setWordWrap(True)
+        note.setStyleSheet("font-size: 11px;")
+        left.addWidget(note)
+        left.addStretch(1)
+
+        root.addLayout(left, 0)
+
+        right = QVBoxLayout()
+        right.setSpacing(14)
+
+        stats = QGridLayout()
+        stats.setSpacing(12)
+        self.t_sector = StatTile("AÇINIM AÇISI", "°", theme.OK)
+        self.t_rbig = StatTile("BÜYÜK YAY R", "mm", theme.ACCENT)
+        self.t_rsmall = StatTile("KÜÇÜK YAY R", "mm", theme.ACCENT)
+        self.t_slant = StatTile("HAT UZUNLUĞU", "mm", theme.VIOLET)
+        stats.addWidget(self.t_sector, 0, 0)
+        stats.addWidget(self.t_rbig, 0, 1)
+        stats.addWidget(self.t_rsmall, 0, 2)
+        stats.addWidget(self.t_slant, 0, 3)
+
+        self.s_chord_big = StatTile("BÜYÜK KİRİŞ", "mm", theme.TEXT_DIM, big=False)
+        self.s_chord_small = StatTile("KÜÇÜK KİRİŞ", "mm", theme.TEXT_DIM, big=False)
+        self.s_piece = StatTile("PARÇA BAŞI AÇI", "°", theme.TEXT_DIM, big=False)
+        self.s_dm = StatTile("NÖTR ÇAPLAR", "mm", theme.TEXT_DIM, big=False)
+        stats.addWidget(self.s_chord_big, 1, 0)
+        stats.addWidget(self.s_chord_small, 1, 1)
+        stats.addWidget(self.s_piece, 1, 2)
+        stats.addWidget(self.s_dm, 1, 3)
+        right.addLayout(stats)
+
+        prev_card = Card()
+        prev_layout = QVBoxLayout(prev_card)
+        prev_layout.setContentsMargins(14, 12, 14, 12)
+        prev_layout.addWidget(SectionLabel("Açınım ve ön görünüş"))
+        self.preview = ConePreview()
+        prev_layout.addWidget(self.preview, 1)
+        right.addWidget(prev_card, 1)
+
+        self.warn_card = Card()
+        warn_layout = QVBoxLayout(self.warn_card)
+        warn_layout.setContentsMargins(14, 12, 14, 12)
+        warn_layout.setSpacing(6)
+        warn_layout.addWidget(SectionLabel("Kontroller"))
+        self.warns = WarnBox()
+        warn_layout.addWidget(self.warns)
+        right.addWidget(self.warn_card, 0)
+
+        root.addLayout(right, 1)
+
+        for field in (self.d1, self.d2, self.h, self.t, self.pieces):
+            field.valueChanged.connect(lambda _v: self.refresh())
+        self.ref.currentIndexChanged.connect(lambda _i: self.refresh())
+
+    def _to_mm(self) -> float:
+        return 1.0 if self._unit == "mm" else INCH
+
+    def _apply_preview_units(self) -> None:
+        self.preview.set_units(1.0 / self._to_mm(),
+                               "mm" if self._unit == "mm" else "in")
+
+    def _res(self):
+        m = self._to_mm()
+        return compute_cone(
+            self.d1.value() * m, self.d2.value() * m, self.h.value() * m,
+            max(0.0, self.t.value() * m), int(max(1, self.pieces.value())),
+            inner_ref=self.ref.current_text() == "İç ölçü",
+        )
+
+    def set_unit(self, unit: str) -> None:
+        if unit == self._unit:
+            return
+        factor = INCH if unit == "mm" else 1.0 / INCH
+        suffix = "mm" if unit == "mm" else "in"
+        for field in (self.d1, self.d2, self.h, self.t):
+            value = field.value() * factor
+            field.set_unit(suffix)
+            field.set_decimals(4 if unit != "mm" else field.base_decimals)
+            field.set_value(value)
+        self._unit = unit
+        self._apply_preview_units()
+        self.refresh()
+
+    def export_pdf(self, path: str) -> None:
+        m = self._to_mm()
+        report.export_cone(path, self._res(), self.d1.value() * m, self.d2.value() * m,
+                           self.h.value() * m, max(0.0, self.t.value() * m))
+
+    def refresh(self) -> None:
+        res = self._res()
+        k = 1.0 / self._to_mm()
+        suffix = "mm" if self._unit == "mm" else "in"
+        self.t_sector.set_value(fmt(res.sector_deg, 1), "°")
+        self.t_rbig.set_value(fmt(res.r_big * k, 1), suffix)
+        self.t_rsmall.set_value(fmt(res.r_small * k, 1), suffix)
+        self.t_slant.set_value(fmt(res.slant * k, 1), suffix)
+        self.s_chord_big.set_value(fmt(res.chord_big * k, 1), suffix)
+        self.s_chord_small.set_value(fmt(res.chord_small * k, 1), suffix)
+        self.s_piece.set_value(fmt(res.sector_per_piece, 1), "°")
+        self.s_dm.set_value(
+            f"{fmt(res.d_big_neutral * k, 0)} / {fmt(res.d_small_neutral * k, 0)}", suffix)
+        self.warns.set_warnings(res.warnings)
+        self.warn_card.setVisible(bool(res.warnings))
+        self.preview.set_cone(res)
+
+
+# ===========================================================================
+# Carpışma Kontrolü Sekmesi
+# ===========================================================================
+
+class CollisionTab(QWidget):
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._build()
+        self.refresh()
+
+    def _build(self) -> None:
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(16)
+
+        left = QVBoxLayout()
+        left.setSpacing(14)
+
+        card, _o, body = _card_with_title(
+            "Çarpışma Kontrolü", "Ponson, kalıp, tutucu ve makine çarpışmalarını kontrol edin.")
+
+        self.mat = ComboField("Malzeme", list(MATERIALS.keys()))
+        body.addWidget(self.mat)
+
+        self.thickness = Field("Kalınlık (t)", "mm", 3.0, 2)
+        self.v_die = Field("V kalıp", "mm", 24.0, 1)
+        self.radius = Field("İç yarıçap (R)", "mm", 3.0, 2)
+        body.addWidget(FieldRow(self.thickness, self.v_die))
+        body.addWidget(self.radius)
+
+        self.punch = ComboField("Ponson", [t.code for t in get_tools_by_type(ToolType.PUNCH)])
+        self.die = ComboField("Kalıp", [t.code for t in get_tools_by_type(ToolType.DIE)])
+        self.upper_holder = ComboField("Üst Tutucu", [""] + [t.code for t in get_tools_by_type(ToolType.HOLDER)])
+        self.lower_holder = ComboField("Alt Tutucu", [""] + [t.code for t in get_tools_by_type(ToolType.HOLDER)])
+        body.addWidget(FieldRow(self.punch, self.die))
+        body.addWidget(FieldRow(self.upper_holder, self.lower_holder))
+
+        self.machine = ComboField("Makine", [""] + [m.name for m in list_machines()])
+        body.addWidget(self.machine)
+
+        self.profile_type = ComboField("Profil Tipi", ["u_channel", "z_profile", "omega", "corner_bend_l", "j_profile", "hat_profile", "c_profile"])
+        body.addWidget(self.profile_type)
+
+        # Profil parametreleri icin dinamik alanlar
+        self.param_fields = {}
+        self.params_container = QVBoxLayout()
+        body.addLayout(self.params_container)
+        self._update_param_fields()
+
+        self.profile_type.currentIndexChanged.connect(self._update_param_fields)
+
+        btn_check = QPushButton("Çarpışma Kontrol Et")
+        btn_check.setObjectName("primary")
+        btn_check.clicked.connect(self.check_collisions)
+        body.addWidget(btn_check)
+
+        body.addStretch(1)
+        left.addWidget(card, 1)
+        root.addLayout(left, 0)
+
+        # Sag panel - Sonuclar
+        right = QVBoxLayout()
+        right.setSpacing(14)
+
+        self.results_text = QTextEdit()
+        self.results_text.setReadOnly(True)
+        self.results_text.setFont(theme.mono_font(10))
+        self.results_text.setMinimumHeight(400)
+
+        result_card = Card()
+        result_layout = QVBoxLayout(result_card)
+        result_layout.setContentsMargins(14, 12, 14, 12)
+        result_layout.addWidget(SectionLabel("Çarpışma Raporu"))
+        result_layout.addWidget(self.results_text)
+        right.addWidget(result_card, 1)
+
+        root.addLayout(right, 1)
+
+        for field in (self.thickness, self.v_die, self.radius):
+            field.valueChanged.connect(lambda _v: self.refresh())
+        self.mat.currentIndexChanged.connect(lambda _i: self.refresh())
+
+    def _update_param_fields(self) -> None:
+        self.param_fields = _fill_profile_params(
+            self.params_container, self.profile_type.current_text())
+
+    def refresh(self) -> None:
+        pass
+
+    def check_collisions(self) -> None:
+        from .collision import check_sequence_collisions, Severity
+        from .profiles import calculate_profile, create_profile_segments
+
+        try:
+            # Profil parametrelerini topla
+            params = {}
+            for name, field in self.param_fields.items():
+                params[name] = field.value()
+
+            ptype = self.profile_type.current_text()
+            mat = self.mat.current_text()
+            thickness = self.thickness.value()
+            v_die = self.v_die.value()
+            radius = self.radius.value()
+            punch_code = self.punch.current_text()
+            die_code = self.die.current_text()
+            upper_holder = self.upper_holder.current_text() or None
+            lower_holder = self.lower_holder.current_text() or None
+            machine_name = self.machine.current_text() or None
+
+            # Profil hesapla
+            segs = create_profile_segments(ptype, params)
+            calc = calculate_profile(ptype, params, mat, thickness, radius, v_die)
+
+            # Carpışma kontrolu
+            report = check_sequence_collisions(
+                calc, mat, thickness, radius, v_die,
+                punch_code, die_code, machine_name,
+                upper_holder, lower_holder
+            )
+
+            # Sonucu goster
+            lines = [f"Toplam kontrol: {report.total_checked}"]
+            if report.has_errors:
+                lines.append(f"HATALAR: {len([c for c in report.collisions if c.severity == Severity.ERROR])}")
+            if report.has_warnings:
+                lines.append(f"UYARILAR: {len([c for c in report.collisions if c.severity == Severity.WARNING])}")
+
+            for c in report.collisions:
+                icon = "❌" if c.severity == Severity.ERROR else "⚠️"
+                lines.append(f"{icon} [{c.collision_type.value}] {c.description}")
+                if c.suggestion:
+                    lines.append(f"   Öneri: {c.suggestion}")
+
+            self.results_text.setPlainText("\n".join(lines))
+
+        except Exception as e:
+            self.results_text.setPlainText(f"Hata: {e}")
+
+
+# ===========================================================================
+# Büküm Sırası Optimizasyonu Sekmesi
+# ===========================================================================
+
+class OptimizerTab(QWidget):
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._build()
+        self.refresh()
+
+    def _build(self) -> None:
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(16)
+
+        left = QVBoxLayout()
+        left.setSpacing(14)
+
+        card, _o, body = _card_with_title(
+            "Optimizasyon Ayarları", "Büküm sırasını optimize edin: çarpışma, backgauge, takım değişimi.")
+
+        self.mat = ComboField("Malzeme", list(MATERIALS.keys()))
+        body.addWidget(self.mat)
+
+        self.thickness = Field("Kalınlık (t)", "mm", 3.0, 2)
+        self.v_die = Field("V kalıp", "mm", 24.0, 1)
+        self.radius = Field("İç yarıçap (R)", "mm", 3.0, 2)
+        body.addWidget(FieldRow(self.thickness, self.v_die))
+        body.addWidget(self.radius)
+
+        self.profile_type = ComboField("Profil Tipi", ["u_channel", "z_profile", "omega", "corner_bend_l", "j_profile", "hat_profile", "c_profile"])
+        body.addWidget(self.profile_type)
+
+        self.param_fields = {}
+        self.params_container = QVBoxLayout()
+        body.addLayout(self.params_container)
+        self._update_param_fields()
+        self.profile_type.currentIndexChanged.connect(self._update_param_fields)
+
+        self.punch = ComboField("Ponson", [t.code for t in get_tools_by_type(ToolType.PUNCH)])
+        self.die = ComboField("Kalıp", [t.code for t in get_tools_by_type(ToolType.DIE)])
+        body.addWidget(FieldRow(self.punch, self.die))
+
+        self.machine = ComboField("Makine", [""] + [m.name for m in list_machines()])
+        body.addWidget(self.machine)
+
+        goal_card = Card()
+        goal_layout = QVBoxLayout(goal_card)
+        goal_layout.setContentsMargins(14, 12, 14, 12)
+        goal_layout.setSpacing(8)
+        goal_layout.addWidget(SectionLabel("Optimizasyon Hedefi"))
+
+        from .optimizer import OptimizationGoal
+        self.goal = ComboField("Hedef", [g.value for g in OptimizationGoal])
+        goal_layout.addWidget(self.goal)
+
+        body.addWidget(goal_card)
+
+        btn_optimize = QPushButton("Optimize Et")
+        btn_optimize.setObjectName("primary")
+        btn_optimize.clicked.connect(self.optimize)
+        body.addWidget(btn_optimize)
+
+        body.addStretch(1)
+        left.addWidget(card, 1)
+        root.addLayout(left, 0)
+
+        # Sag panel
+        right = QVBoxLayout()
+        right.setSpacing(14)
+
+        stats = QGridLayout()
+        stats.setSpacing(12)
+        self.t_score = StatTile("OPTİMİZASYON SKORU", "/100", theme.OK)
+        self.t_bg_moves = StatTile("BACKGAUGE HAREKET", "adet", theme.ACCENT)
+        self.t_tool_changes = StatTile("TAKIM DEĞİŞİMİ", "adet", theme.VIOLET)
+        self.t_time = StatTile("TAHMİNİ SÜRE", "sn", theme.TEXT_DIM)
+        stats.addWidget(self.t_score, 0, 0)
+        stats.addWidget(self.t_bg_moves, 0, 1)
+        stats.addWidget(self.t_tool_changes, 0, 2)
+        stats.addWidget(self.t_time, 0, 3)
+        right.addLayout(stats)
+
+        self.results_text = QTextEdit()
+        self.results_text.setReadOnly(True)
+        self.results_text.setFont(theme.mono_font(10))
+        self.results_text.setMinimumHeight(300)
+
+        result_card = Card()
+        result_layout = QVBoxLayout(result_card)
+        result_layout.setContentsMargins(14, 12, 14, 12)
+        result_layout.addWidget(SectionLabel("Optimizasyon Detayı"))
+        result_layout.addWidget(self.results_text)
+        right.addWidget(result_card, 1)
+
+        root.addLayout(right, 1)
+
+        for field in (self.thickness, self.v_die, self.radius):
+            field.valueChanged.connect(lambda _v: self.refresh())
+        self.mat.currentIndexChanged.connect(lambda _i: self.refresh())
+
+    def _update_param_fields(self) -> None:
+        self.param_fields = _fill_profile_params(
+            self.params_container, self.profile_type.current_text())
+
+    def refresh(self) -> None:
+        pass
+
+    def optimize(self) -> None:
+        from .optimizer import optimize_bend_sequence, OptimizationGoal, OptimizationConfig
+        from .profiles import calculate_profile, create_profile_segments
+        from .collision import check_sequence_collisions
+
+        try:
+            params = {}
+            for name, field in self.param_fields.items():
+                params[name] = field.value()
+
+            ptype = self.profile_type.current_text()
+            mat = self.mat.current_text()
+            thickness = self.thickness.value()
+            v_die = self.v_die.value()
+            radius = self.radius.value()
+            punch_code = self.punch.current_text()
+            die_code = self.die.current_text()
+            machine_name = self.machine.current_text() or None
+
+            goal = OptimizationGoal(self.goal.current_text())
+            config = OptimizationConfig(goal=goal)
+
+            segs = create_profile_segments(self.profile_type.current_text(), {
+                name: field.value() for name, field in self.param_fields.items()
+            })
+            calc = calculate_profile(self.profile_type.current_text(),
+                                     {name: field.value() for name, field in self.param_fields.items()},
+                                     self.mat.current_text(), self.thickness.value(),
+                                     self.radius.value(), self.v_die.value())
+
+            punch_codes = [self.punch.current_text()] * len(calc.segments)
+            die_codes = [self.die.current_text()] * len(calc.segments)
+
+            seq = optimize_bend_sequence(calc, punch_codes, die_codes,
+                                         machine_name=self.machine.current_text() or "",
+                                         config=config)
+
+            self.t_score.set_value(f"{seq.score:.1f}", "/100")
+            self.t_bg_moves.set_value(str(seq.backgauge_moves), "adet")
+            self.t_tool_changes.set_value(str(seq.tool_changes), "adet")
+            self.t_time.set_value(f"{seq.estimated_cycle_time:.1f}", "sn")
+
+            lines = [f"Skor: {seq.score:.1f}/100"]
+            lines.append(f"Backgauge hareketleri: {seq.backgauge_moves}")
+            lines.append(f"Takım değişimleri: {seq.tool_changes}")
+            lines.append(f"Tahmini süre: {seq.estimated_cycle_time:.1f} sn")
+            lines.append("")
+            lines.append("Sıralama:")
+            for i, step in enumerate(seq.steps):
+                lines.append(f"  {i+1}. Segment {step.original_index+1}: {step.length:.1f}mm, {step.angle:.1f}°, X={step.backgauge_x:.1f}mm")
+
+            self.results_text.setPlainText("\n".join(lines))
+
+        except Exception as e:
+            self.results_text.setPlainText(f"Hata: {e}")
+
+
+# ===========================================================================
+# Maliyet Tahmini Sekmesi
+# ===========================================================================
+
+class CostTab(QWidget):
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._unit = "mm"
+        self._build()
+        self.refresh()
+
+    def _build(self) -> None:
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(16)
+
+        left = QVBoxLayout()
+        left.setSpacing(14)
+
+        card, _o, body = _card_with_title(
+            "Maliyet Girdileri", "Malzeme, makine, işçilik ve overhead parametreleri.")
+
+        self.mat = ComboField("Malzeme", list(MATERIALS.keys()))
+        body.addWidget(self.mat)
+
+        self.thickness = Field("Kalınlık (mm)", "mm", 3.0, 2)
+        self.width = Field("Genişlik (mm)", "mm", 1000.0, 0)
+        self.length = Field("Uzunluk (mm)", "mm", 2000.0, 0)
+        body.addWidget(FieldRow(self.thickness, self.width))
+        body.addWidget(self.length)
+
+        self.machine = ComboField("Makine", [""] + [m.name for m in list_machines()])
+        body.addWidget(self.machine)
+
+        self.bend_count = Field("Büküm Sayısı", "adet", 3, 0)
+        self.setup_time = Field("Kurulum (dk)", "dk", 30.0, 1)
+        body.addWidget(FieldRow(self.bend_count, self.setup_time))
+
+        self.overhead = Field("Overhead (%)", "%", 15.0, 1)
+        self.margin = Field("Kar Marjı (%)", "%", 20.0, 1)
+        self.scrap = Field("Hurda (%)", "%", 5.0, 1)
+        body.addWidget(FieldRow(self.overhead, self.margin))
+        body.addWidget(self.scrap)
+
+        btn_calc = QPushButton("Hesapla")
+        btn_calc.setObjectName("primary")
+        btn_calc.clicked.connect(self.calculate)
+        body.addWidget(btn_calc)
+
+        body.addStretch(1)
+        left.addWidget(card, 1)
+        root.addLayout(left, 0)
+
+        # Sag panel - Sonuclar
+        right = QVBoxLayout()
+        right.setSpacing(14)
+
+        stats = QGridLayout()
+        stats.setSpacing(12)
+        self.t_total = StatTile("GENEL TOPLAM", "TL", theme.OK)
+        self.t_material = StatTile("MALZEME", "TL", theme.ACCENT, big=False)
+        self.t_machine = StatTile("MAKİNE", "TL", theme.VIOLET, big=False)
+        self.t_labor = StatTile("İŞÇİLİK", "TL", theme.TEXT_DIM, big=False)
+        stats.addWidget(self.t_total, 0, 0)
+        stats.addWidget(self.t_material, 0, 1)
+        stats.addWidget(self.t_machine, 0, 2)
+        stats.addWidget(self.t_labor, 0, 3)
+
+        self.t_tool = StatTile("TAKIM AŞINIMI", "TL", theme.TEXT_DIM, big=False)
+        self.t_setup = StatTile("KURULUM", "TL", theme.TEXT_DIM, big=False)
+        self.t_handling = StatTile("NAKLİYE", "TL", theme.TEXT_DIM, big=False)
+        self.t_overhead = StatTile("OVERHEAD", "TL", theme.TEXT_DIM, big=False)
+        stats.addWidget(self.t_tool, 1, 0)
+        stats.addWidget(self.t_setup, 1, 1)
+        stats.addWidget(self.t_handling, 1, 2)
+        stats.addWidget(self.t_overhead, 1, 2)
+        right.addLayout(stats)
+
+        self.t_profit = StatTile("KAR MARJI", "TL", theme.OK, big=False)
+        self.t_per_bend = StatTile("BÜKÜM BAŞINA", "TL", theme.ACCENT, big=False)
+        self.t_per_kg = StatTile("KG BAŞINA", "TL", theme.VIOLET, big=False)
+        extra_stats = QGridLayout()
+        extra_stats.addWidget(self.t_profit, 0, 0)
+        extra_stats.addWidget(self.t_per_bend, 0, 1)
+        extra_stats.addWidget(self.t_per_kg, 0, 2)
+        right.addLayout(extra_stats)
+
+        self.results_text = QTextEdit()
+        self.results_text.setReadOnly(True)
+        self.results_text.setFont(theme.mono_font(10))
+        self.results_text.setMinimumHeight(300)
+
+        result_card = Card()
+        result_layout = QVBoxLayout(result_card)
+        result_layout.setContentsMargins(14, 12, 14, 12)
+        result_layout.addWidget(SectionLabel("Maliyet Detayı"))
+        result_layout.addWidget(self.results_text)
+        right.addWidget(result_card, 1)
+
+        root.addLayout(right, 1)
+
+    def refresh(self) -> None:
+        pass
+
+    def calculate(self) -> None:
+        from .cost_estimation import estimate_total_cost
+        from .profiles import calculate_profile
+
+        try:
+            mat = self.mat.current_text()
+            thickness = self.thickness.value()
+            width = self.width.value()
+            length = self.length.value()
+            machine = self.machine.current_text() or ""
+            bend_count = int(self.bend_count.value())
+            overhead = self.overhead.value()
+            margin = self.margin.value()
+            scrap = self.scrap.value()
+
+            # Kullanici girdilerine gore profil hesapla
+            t_mm = thickness * self._to_mm() if self._unit == "inç" else thickness
+            w_mm = width * self._to_mm() if self._unit == "inç" else width
+            l_mm = length * self._to_mm() if self._unit == "inç" else length
+
+            # Tek büküm icin profil
+            params = {
+                "leg_a": l_mm,
+                "leg_b": l_mm / 2,
+                "angle": 90.0,
+            }
+            calc = calculate_profile(
+                "corner_bend_l", params,
+                mat, t_mm, max(1.0, t_mm / 2), max(6.0 * t_mm, 24.0),
+            )
+
+            est = estimate_total_cost(
+                calc,
+                material_name=mat,
+                machine_name=machine,
+                overhead_percent=overhead,
+                profit_margin_percent=margin,
+                scrap_rate=scrap / 100,
+            )
+
+            self.t_total.set_value(f"{est.total:,.2f}", "TL")
+            self.t_material.set_value(f"{sum(b.total_cost for b in est.breakdown if b.component.value == 'material'):,.2f}", "TL")
+            self.t_machine.set_value(f"{sum(b.total_cost for b in est.breakdown if b.component.value == 'machine_time'):,.2f}", "TL")
+            self.t_labor.set_value(f"{sum(b.total_cost for b in est.breakdown if b.component.value == 'labor'):,.2f}", "TL")
+            self.t_tool.set_value(f"{sum(b.total_cost for b in est.breakdown if b.component.value == 'tool_wear'):,.2f}", "TL")
+            self.t_setup.set_value(f"{sum(b.total_cost for b in est.breakdown if b.component.value == 'setup'):,.2f}", "TL")
+            self.t_handling.set_value(f"{sum(b.total_cost for b in est.breakdown if b.component.value == 'handling'):,.2f}", "TL")
+            self.t_overhead.set_value(f"{sum(b.total_cost for b in est.breakdown if b.component.value == 'overhead'):,.2f}", "TL")
+            self.t_profit.set_value(f"{est.profit_margin:,.2f}", "TL")
+            self.t_per_bend.set_value(f"{est.total / max(1, bend_count):,.2f}", "TL")
+            weight_kg = calc.flat_length / 1000.0 * (w_mm / 1000.0) * (t_mm / 1000.0) * 7850.0
+            self.t_per_kg.set_value(f"{est.total / max(1, weight_kg):,.2f}", "TL")
+
+            self.results_text.setPlainText(str(est.breakdown))
+
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            self.results_text.setPlainText(f"Hata: {e}")
+
+    def refresh(self) -> None:
+        pass
+
+    def _to_mm(self) -> float:
+        return 1.0 if self._unit == "mm" else INCH
+
+
+# ===========================================================================
+# Simülasyon / Animasyon Sekmesi
+# ===========================================================================
+
+class SimulationTab(QWidget):
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._unit = "mm"
+        self._build()
+        self.simulator = None
+        self.timer = None
+        self._frames = []
+        self._frame_index = 0
+        self._scene_base: dict = {}
+        self.timer = QTimer(self)
+        self.timer.timeout.connect(self._next_frame)
+        self._show_idle_scene()
+        self._wire_scene_updates()
+
+    def set_unit(self, unit: str) -> None:
+        """Simulasyon girdileri her zaman mm'dir; birim degisimi kabul edilir."""
+        self._unit = unit
+
+    def _to_mm(self) -> float:
+        return 1.0 if self._unit == "mm" else INCH
+
+    def _build(self) -> None:
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(16)
+
+        left = QVBoxLayout()
+        left.setSpacing(14)
+
+        card, _o, body = _card_with_title(
+            "Simülasyon Ayarları", "Büküm animasyonu ve kraf dağılımı.")
+
+        self.mat = ComboField("Malzeme", list(MATERIALS.keys()))
+        body.addWidget(self.mat)
+
+        self.thickness = Field("Kalınlık (mm)", "mm", 3.0, 2)
+        self.v_die = Field("V kalıp (mm)", "mm", 24.0, 1)
+        self.radius = Field("İç yarıçap (mm)", "mm", 3.0, 2)
+        self.angle = Field("Büküm açısı (°)", "°", 90.0, 1)
+        self.leg_a = Field("Kanat A (mm)", "mm", 50.0, 1)
+        self.leg_b = Field("Kanat B (mm)", "mm", 50.0, 1)
+        body.addWidget(FieldRow(self.thickness, self.v_die))
+        body.addWidget(FieldRow(self.radius, self.angle))
+        body.addWidget(FieldRow(self.leg_a, self.leg_b))
+
+        self.length_m = Field("Büküm boyu (m)", "m", 1.0, 2)
+        self.punch = ComboField("Ponson", [t.code for t in get_tools_by_type(ToolType.PUNCH)])
+        self.die = ComboField("Kalıp", [t.code for t in get_tools_by_type(ToolType.DIE)])
+        self.machine = ComboField("Makine", [""] + [m.name for m in list_machines()])
+        body.addWidget(FieldRow(self.length_m, self.punch))
+        body.addWidget(FieldRow(self.die, self.machine))
+
+        self.fps = Field("FPS", "kare/sn", 30, 0)
+        self.speed = Field("Hız Çarpanı", "x", 1.0, 1)
+        body.addWidget(FieldRow(self.fps, self.speed))
+
+        btn_start = QPushButton("Başlat")
+        btn_start.setObjectName("primary")
+        btn_start.clicked.connect(self.start_simulation)
+        body.addWidget(btn_start)
+
+        btn_pause = QPushButton("Duraklat")
+        btn_pause.setObjectName("ghost")
+        btn_pause.clicked.connect(self.pause_simulation)
+        body.addWidget(btn_pause)
+
+        btn_export = QPushButton("Kareleri Kaydet (JSON)")
+        btn_export.setObjectName("ghost")
+        btn_export.clicked.connect(self.export_frames)
+        body.addWidget(btn_export)
+
+        body.addStretch(1)
+        left.addWidget(card, 1)
+        root.addLayout(left, 0)
+
+        # Sag panel - 3D Onizleme
+        right = QVBoxLayout()
+        right.setSpacing(14)
+
+        prev_card = Card()
+        prev_layout = QVBoxLayout(prev_card)
+        prev_layout.setContentsMargins(14, 12, 14, 12)
+        prev_layout.addWidget(SectionLabel("Simülasyon Önizleme"))
+        self.preview = MachineSimView()
+        prev_layout.addWidget(self.preview, 1)
+        right.addWidget(prev_card, 1)
+
+        # Bilgi paneli
+        info_card = Card()
+        info_layout = QVBoxLayout(info_card)
+        info_layout.setContentsMargins(14, 12, 14, 12)
+        info_layout.setSpacing(8)
+
+        stats = QGridLayout()
+        stats.setSpacing(12)
+        self.t_frame = StatTile("KARE", "", theme.OK, big=False)
+        self.t_time = StatTile("GEÇEN SÜRE", "sn", theme.ACCENT, big=False)
+        self.t_bend = StatTile("BÜKÜM", "", theme.VIOLET, big=False)
+        self.t_progress = StatTile("İLERLEME", "%", theme.TEXT_DIM, big=False)
+        stats.addWidget(self.t_frame, 0, 0)
+        stats.addWidget(self.t_time, 0, 1)
+        stats.addWidget(self.t_bend, 0, 2)
+        stats.addWidget(self.t_progress, 0, 3)
+
+        self.t_force = StatTile("KRAF", "kN", theme.WARN, big=False)
+        self.t_stress = StatTile("GERİLİM", "MPa", theme.TEXT_DIM, big=False)
+        self.t_angle = StatTile("AÇI", "°", theme.TEXT_DIM, big=False)
+        stats.addWidget(self.t_force, 1, 0)
+        stats.addWidget(self.t_stress, 1, 1)
+        stats.addWidget(self.t_angle, 1, 2)
+        info_layout.addLayout(stats)
+
+        right.addWidget(info_card, 0)
+        root.addLayout(right, 1)
+
+    def start_simulation(self) -> None:
+        from .simulation import BendingSimulator, SimulationConfig
+        from .core import SingleBend
+        from .profiles import calculate_profile
+
+        try:
+            self._stop_timer()
+            bend = SingleBend(
+                material=self.mat.current_text(),
+                thickness=self.thickness.value(),
+                v_die=self.v_die.value(),
+                radius=self.radius.value(),
+                angle=self.angle.value(),
+                leg_a=self.leg_a.value(),
+                leg_b=self.leg_b.value(),
+                length_m=self.length_m.value(),
+                punch_code=self.punch.current_text(),
+                die_code=self.die.current_text(),
+            ).compute()
+
+            # Profili olustur - tek büküm icin tek segment
+            t_mm = self.thickness.value() * self._to_mm()
+            params = {
+                "leg_a": self.leg_a.value() * self._to_mm(),
+                "leg_b": self.leg_b.value() * self._to_mm(),
+                "angle": self.angle.value(),
+            }
+            calc = calculate_profile(
+                "corner_bend_l", params,
+                self.mat.current_text(),
+                t_mm,
+                self.radius.value() * self._to_mm(),
+                self.v_die.value() * self._to_mm(),
+            )
+
+            config = SimulationConfig(
+                fps=int(self.fps.value()),
+                speed_multiplier=self.speed.value(),
+            )
+
+            self.simulator = BendingSimulator(config)
+            self.simulator.load_sequence(
+                calc, calc.segments,
+                self.punch.current_text(), self.die.current_text(),
+                self.machine.current_text() or "",
+                self.mat.current_text(),
+                self.thickness.value() * self._to_mm(),
+                self.radius.value() * self._to_mm(),
+                self.v_die.value() * self._to_mm(),
+                self.length_m.value() * self._to_mm() * 1000.0,
+            )
+
+            result = self.simulator.run()
+            self._frames = result.frames
+            if not self._frames:
+                self.t_frame.set_value("0", "")
+                self._stop_timer()
+                return
+
+            # Tezgah sahnesi: kaliip, dayama, ponson ve sac
+            self._scene_base = self._machine_scene()
+            self._scene_base["backgauge_x"] = float(self._frames[0].backgauge_x)
+
+            # Kareleri zamanlayici ile sirayla oynat
+            self._frame_index = 0
+            self._show_frame(0)
+            interval = max(10, int(round(1000.0 / max(1, int(self.fps.value())))))
+            self.timer.start(interval)
+
+        except Exception as e:
+            import traceback
+            traceback.print_exc()
+            self.t_frame.set_value("Hata", "")
+            self.t_time.set_value(str(e), "")
+
+    def _show_frame(self, index: int) -> None:
+        """Tek kareyi onizlemede ve istatistiklerde goster."""
+        frame = self._frames[index]
+        total = len(self._frames)
+        total_bends = self._frames[-1].bend_index + 1
+        self.t_frame.set_value(f"{index + 1}/{total}", "")
+        self.t_time.set_value(f"{frame.time_elapsed:.1f}", "sn")
+        self.t_bend.set_value(str(frame.bend_index + 1), f"/{total_bends}")
+        self.t_progress.set_value(f"{frame.bend_progress * 100:.0f}", "%")
+        self.t_force.set_value(f"{frame.force_kn:.1f}", "kN")
+        self.t_stress.set_value(f"{frame.max_stress_mpa:.1f}", "MPa")
+        self.t_angle.set_value(f"{frame.bend_angle_current:.1f}", "°")
+        scene = dict(self._scene_base)
+        scene["angle"] = frame.bend_angle_current
+        scene["backgauge_x"] = float(frame.backgauge_x)
+        self.preview.set_scene(**scene)
+
+    def _next_frame(self) -> None:
+        if not self._frames:
+            self._stop_timer()
+            return
+        if self._frame_index >= len(self._frames) - 1:
+            self._stop_timer()
+            return
+        self._frame_index += 1
+        self._show_frame(self._frame_index)
+
+    def _machine_scene(self) -> dict:
+        """Secilen takim ve girdilerden cizim sahnesi kurar (mm)."""
+        die = get_tool(self.die.current_text())
+        punch = get_tool(self.punch.current_text())
+        v_die = self.v_die.value() * self._to_mm()
+        if die is not None and die.v_openings:
+            # Cok V'li kalip: alandaki degere en yakin yuvayi kullan
+            v_die = min(die.v_openings, key=lambda w: abs(w - v_die))
+        elif die is not None and die.v_opening > 0:
+            v_die = die.v_opening
+        return {
+            "thickness": self.thickness.value() * self._to_mm(),
+            "radius": self.radius.value() * self._to_mm(),
+            "leg_a": self.leg_a.value() * self._to_mm(),
+            "leg_b": self.leg_b.value() * self._to_mm(),
+            "v_die": v_die,
+            "die_angle": die.die_angle if die is not None else 85.0,
+            "die_height": (die.height if die is not None else 60.0) or 60.0,
+            "die_width": (die.width if die is not None else 60.0) or 60.0,
+            "v_openings": list(die.v_openings) if die is not None else [],
+            "die_code": die.name if die is not None else "V kalıp",
+            "punch_width": (punch.width if punch is not None else 12.0) or 12.0,
+            "punch_tip_r": (punch.tip_r if punch is not None else 0.5) or 0.5,
+            "punch_code": punch.name if punch is not None else "",
+            "backgauge_x": max(0.0, self.leg_a.value() * self._to_mm() - 10.0),
+            "angle": 0.0,
+        }
+
+    def _show_idle_scene(self) -> None:
+        """Baslat'tan once kalip ve dayama gorunsun."""
+        self._scene_base = self._machine_scene()
+        self.preview.set_scene(**self._scene_base)
+
+    def _wire_scene_updates(self) -> None:
+        """Takim/olcu degisince (oynatma yokken) cizimi tazele."""
+        self.die.currentIndexChanged.connect(lambda _i: self._refresh_idle())
+        self.punch.currentIndexChanged.connect(lambda _i: self._refresh_idle())
+        for field in (self.thickness, self.v_die, self.radius, self.leg_a, self.leg_b):
+            field.valueChanged.connect(lambda _v: self._refresh_idle())
+
+    def _refresh_idle(self) -> None:
+        if self.timer is not None and self.timer.isActive():
+            return
+        self._show_idle_scene()
+
+    def _stop_timer(self) -> None:
+        if self.timer is not None and self.timer.isActive():
+            self.timer.stop()
+
+    def pause_simulation(self) -> None:
+        """Oynatmayi duraklatir; mevcut kare ekranda kalir."""
+        self._stop_timer()
+        if self.simulator:
+            self.simulator.pause()
+
+    def stop_simulation(self) -> None:
+        """Oynatmayi durdurur."""
+        self._stop_timer()
+        self._frames = []
+        self._frame_index = 0
+
+    def export_frames(self) -> None:
+        from pathlib import Path
+        path = str(Path.home() / "Desktop" / "katla_simulation_frames.json")
+        if self.simulator and self.simulator.export_frames_json(path):
+            print(f"Kaydedildi: {path}")
+
+
+# ===========================================================================
+# Sablonlar & Batch Processing Sekmesi
+# ===========================================================================
+
+class TemplatesTab(QWidget):
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._build()
+
+    def _build(self) -> None:
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(16)
+
+        left = QVBoxLayout()
+        left.setSpacing(14)
+
+        card, _o, body = _card_with_title(
+            "Proje Şablonları", "Hazır sablonlardan proje oluşturun veya kendi şablonunuzu kaydedin.")
+
+        self.template_list = QListWidget()
+        for key, tmpl in BUILTIN_TEMPLATES.items():
+            item = QListWidgetItem(f"{tmpl.name} ({tmpl.category.value})")
+            item.setData(Qt.ItemDataRole.UserRole, key)
+            self.template_list.addItem(item)
+        body.addWidget(self.template_list)
+
+        btn_new = QPushButton("Yeni Proje Oluştur")
+        btn_new.setObjectName("primary")
+        btn_new.clicked.connect(self.new_project_from_template)
+        body.addWidget(btn_new)
+
+        body.addStretch(1)
+        left.addWidget(card, 1)
+        root.addLayout(left, 0)
+
+        right = QVBoxLayout()
+        right.setSpacing(14)
+
+        # Batch isleme
+        batch_card = Card()
+        batch_layout = QVBoxLayout(batch_card)
+        batch_layout.setContentsMargins(14, 12, 14, 12)
+        batch_layout.setSpacing(10)
+        batch_layout.addWidget(SectionLabel("Toplu İşleme"))
+
+        self.batch_template = ComboField("Şablon", [t.name for t in BUILTIN_TEMPLATES.values()])
+        batch_layout.addWidget(self.batch_template)
+
+        self.csv_input = QTextEdit()
+        self.csv_input.setPlaceholderText("CSV formatında veri girin (örn: parça1,malzeme=S235,kalınlik=3; parça2,malzeme=S355,kalınlik=4)")
+        self.csv_input.setMaximumHeight(80)
+        batch_layout.addWidget(self.csv_input)
+
+        btn_batch = QPushButton("Toplu İşlemi Başlat")
+        btn_batch.setObjectName("primary")
+        btn_batch.clicked.connect(self.run_batch)
+        batch_layout.addWidget(btn_batch)
+
+        right.addWidget(batch_card, 0)
+
+        # Cikti log
+        self.batch_log = QTextEdit()
+        self.batch_log.setReadOnly(True)
+        self.batch_log.setFont(theme.mono_font(10))
+        self.batch_log.setMinimumHeight(200)
+
+        log_card = Card()
+        log_layout = QVBoxLayout(log_card)
+        log_layout.setContentsMargins(14, 12, 14, 12)
+        log_layout.addWidget(SectionLabel("İşlem Günlüğü"))
+        log_layout.addWidget(self.batch_log)
+        right.addWidget(log_card, 1)
+
+        root.addLayout(right, 1)
+
+    def new_project_from_template(self) -> None:
+        item = self.template_list.currentItem()
+        if not item:
+            return
+        key = item.data(Qt.ItemDataRole.UserRole)
+        tmpl = BUILTIN_TEMPLATES.get(key)
+        if not tmpl:
+            return
+
+        # Basit: parametreleri iste (gercekte dialog acilacak)
+        print(f"Şablon secildi: {tmpl.name}")
+
+    def run_batch(self) -> None:
+        import uuid
+
+        csv_text = self.csv_input.toPlainText().strip()
+        if not csv_text:
+            self.batch_log.append("CSV verisi girin.")
+            return
+
+        tmpl_name = self.batch_template.current_text()
+        tmpl = next((t for t in BUILTIN_TEMPLATES.values() if t.name == tmpl_name), None)
+        if not tmpl:
+            self.batch_log.append("Şablon bulunamadı.")
+            return
+
+        batch = BatchJob(
+            id=str(uuid.uuid4())[:8],
+            name=f"Batch_{datetime.now().strftime('%Y%m%d_%H%M%S')}",
+            template_id=tmpl.id,
+        )
+
+        # CSV parse et (basit)
+        lines = csv_text.split('\n')
+        for line in lines:
+            if not line.strip() or line.strip().startswith('#'):
+                continue
+            parts = [p.strip() for p in line.split(',')]
+            if len(parts) >= 2:
+                name = parts[0]
+                params = {}
+                for p in parts[1:]:
+                    if '=' in p:
+                        k, v = p.split('=', 1)
+                        params[k.strip()] = _csv_value(v.strip())
+                batch.add_item(name, params)
+
+        if not batch.items:
+            self.batch_log.append("Geçerli satır yok. Örnek: Parça1,malzeme=S235,thickness=3")
+            return
+
+        processor = BatchProcessor()
+        processor.process(batch, progress_callback=self._batch_progress)
+
+        done = sum(1 for item in batch.items if item.status == "done")
+        self.batch_log.append(f"Batch tamamlandı: {batch.id} — {done}/{len(batch.items)} parça hazır")
+        for item in batch.items:
+            if item.status != "done":
+                self.batch_log.append(f"  ! {item.name}: {item.error}")
+
+    def _batch_progress(self, current: int, total: int, name: str) -> None:
+        self.batch_log.append(f"[{current}/{total}] {name}")
+        QApplication.processEvents()
+
+
+# ===========================================================================
+# Malzeme Veritabanı Sekmesi
+# ===========================================================================
+
+class MaterialTab(QWidget):
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._build()
+
+    def _build(self) -> None:
+        root = QHBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(16)
+
+        left = QVBoxLayout()
+        left.setSpacing(14)
+
+        card, _o, body = _card_with_title(
+            "Malzeme Nuansları", "Standart malzeme kütüphanesi ve fiyatlar.")
+
+        self.material_table = QTableWidget()
+        self.material_table.setColumnCount(8)
+        self.material_table.setHorizontalHeaderLabels(
+            ["Kod", "Ad", "Kategori", "σb (MPa)", "σy (MPa)", "E (GPa)", "Yogunluk", "Fiyat (TL/kg)"]
+        )
+        self.material_table.horizontalHeader().setStretchLastSection(True)
+        self.material_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.material_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        body.addWidget(self.material_table)
+
+        self._populate_material_table()
+
+        btn_add = QPushButton("Yeni Malzeme Ekle")
+        btn_add.setObjectName("ghost")
+        body.addWidget(btn_add)
+
+        body.addStretch(1)
+        left.addWidget(card, 1)
+        root.addLayout(left, 0)
+
+        right = QVBoxLayout()
+        right.setSpacing(14)
+
+        # Fiyat karsilastirma
+        price_card = Card()
+        price_layout = QVBoxLayout(price_card)
+        price_layout.setContentsMargins(14, 12, 14, 12)
+        price_layout.setSpacing(10)
+        price_layout.addWidget(SectionLabel("Maliyet Karşılaştırma"))
+
+        self.comp_thickness = Field("Kalinlik (mm)", "mm", 3.0, 2)
+        self.comp_width = Field("Genislik (mm)", "mm", 1000.0, 0)
+        self.comp_length = Field("Uzunluk (mm)", "mm", 1000.0, 0)
+        price_layout.addWidget(FieldRow(self.comp_thickness, self.comp_width))
+        price_layout.addWidget(self.comp_length)
+
+        self.comp_grades = QListWidget()
+        self.comp_grades.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection)
+        for grade in ["S235JR", "S355J2", "1.4301", "1.4401", "5754", "6061", "HARDOX450"]:
+            self.comp_grades.addItem(grade)
+        price_layout.addWidget(self.comp_grades)
+
+        btn_compare = QPushButton("Karşılaştır")
+        btn_compare.setObjectName("primary")
+        btn_compare.clicked.connect(self.compare_materials)
+        price_layout.addWidget(btn_compare)
+
+        right.addWidget(price_card, 0)
+
+        # Sonuc alani
+        self.compare_text = QTextEdit()
+        self.compare_text.setReadOnly(True)
+        self.compare_text.setFont(theme.mono_font(10))
+        self.compare_text.setMinimumHeight(300)
+
+        result_card = Card()
+        result_layout = QVBoxLayout(result_card)
+        result_layout.setContentsMargins(14, 12, 14, 12)
+        result_layout.addWidget(SectionLabel("Karşılaştırma Sonucu"))
+        result_layout.addWidget(self.compare_text)
+        right.addWidget(result_card, 1)
+
+        root.addLayout(right, 1)
+
+    def _populate_material_table(self) -> None:
+        from .material_db import get_material_database
+        db = get_material_database()
+        grades = db.get_all_grades()
+
+        self.material_table.setRowCount(len(grades))
+        for row, grade in enumerate(grades):
+            price = db.get_best_price(grade.code)
+            price_str = f"{price.price:,.2f}" if price else "—"
+            self.material_table.setItem(row, 0, QTableWidgetItem(grade.code))
+            self.material_table.setItem(row, 1, QTableWidgetItem(grade.name))
+            self.material_table.setItem(row, 2, QTableWidgetItem(grade.category.value))
+            self.material_table.setItem(row, 3, QTableWidgetItem(str(int(grade.tensile_strength))))
+            self.material_table.setItem(row, 4, QTableWidgetItem(str(int(grade.yield_strength))))
+            self.material_table.setItem(row, 5, QTableWidgetItem(str(int(grade.elastic_modulus))))
+            self.material_table.setItem(row, 6, QTableWidgetItem(str(int(grade.density))))
+            self.material_table.setItem(row, 7, QTableWidgetItem(price_str))
+
+        self.material_table.resizeColumnsToContents()
+
+    def compare_materials(self) -> None:
+        from .material_db import get_material_database
+        db = get_material_database()
+
+        selected = [self.comp_grades.item(i).text() for i in range(self.comp_grades.count())
+                    if self.comp_grades.item(i).isSelected()]
+        if not selected:
+            self.compare_text.setPlainText("En az bir malzeme seçin.")
+            return
+
+        t = self.comp_thickness.value()
+        w = self.comp_width.value()
+        l = self.comp_length.value()
+
+        results = db.material_cost_comparison(selected, t, w, l)
+
+        lines = [f"Kalinlik: {t}mm, Genislik: {w}mm, Uzunluk: {l}mm", ""]
+        for r in results:
+            lines.append(f"{r['grade']} ({r['name']})")
+            lines.append(f"  Fiyat: {r['price_per_kg']:,.2f} TL/kg")
+            lines.append(f"  Ağırlık: {r['weight_kg']:.2f} kg")
+            lines.append(f"  Maliyet: {r['total_cost']:,.2f} {r['currency']}")
+            lines.append("")
+
+        self.compare_text.setPlainText("\n".join(lines))
+
+
+# Gerekli importlar
+from PySide6.QtWidgets import QTextEdit, QListWidget, QListWidgetItem, QTableWidget, QTableWidgetItem, QAbstractItemView
+from PySide6.QtCore import Qt
+from datetime import datetime
+import uuid

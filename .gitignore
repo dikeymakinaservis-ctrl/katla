@@ -1,0 +1,13 @@
+# PyInstaller ciktilari
+build/
+dist/
+
+# Python dosyalari
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+
+# Calisma zamani dosyalari
+*.log

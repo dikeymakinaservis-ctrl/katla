@@ -1,0 +1,27 @@
+name: Katla kontrol
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  kontrol:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Bagimliliklari kur
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pillow
+
+      - name: Testler ve kontroller
+        env:
+          QT_QPA_PLATFORM: offscreen
+          CADCRAFT_CLI: ${{ vars.CADCRAFT_CLI }}
+        run: python tools/ci_check.py
