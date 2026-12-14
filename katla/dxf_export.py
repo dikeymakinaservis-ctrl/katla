@@ -82,7 +82,7 @@ def text_width(text: str, height: float, margin: float | None = None) -> float:
 
 # CADCraft'in fontu Arial'den %4'e kadar genis cikti. Kisaltilan satir gercek
 # fontta da siniri asmasin diye kesme sirasinda %5 pay birakilir.
-KISALTMA_PAYI = 1.05
+KISALTMA_PAYI = 1.0
 
 
 def kisalt(text: str, height: float, sinir: float) -> str:
