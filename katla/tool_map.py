@@ -44,3 +44,14 @@ def map_tool_code(code: str, mapping: dict[str, str] | None = None) -> str:
     if not code:
         return code
     return (mapping or {}).get(code, code)
+
+
+def tool_label(code: str, mapping: dict[str, str] | None = None) -> str:
+    """Ekranda gösterilecek ad: eşliyse "P-100 (PR-01)", değilse kod.
+
+    Eşleme yoksa veya tezgah numarası kodla aynıysa yalnız kodu döndürür.
+    """
+    numara = map_tool_code(code, mapping)
+    if not code or numara == code:
+        return numara
+    return f"{numara} ({code})"

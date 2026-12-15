@@ -102,7 +102,8 @@ Sol taraf Katla kodu, sağ taraf tezgahtaki numaradır. Dosya yoksa veya bozuksa
 çıktı üretilir ve kodlar olduğu gibi yazılır. Eşlemesi olmayan kod da olduğu
 gibi yazılır. Eşleme şuralarda kullanılır: ESA S640 föyü (Ponsan/Kalıp),
 büyük puntolu liste, adımlar CSV'si (`Ponsan;...`, `Kalip;...`) ve DXF bilgi
-bloğu.
+bloğu. Föy ve büyük listede eşlenen takım "tezgah no (Katla kodu)" biçiminde
+yazılır (ör. `P-100 (PR-01)`); eşlenmeyen kod yalnız koduyla kalır.
 
 ## PDF iş emri
 
