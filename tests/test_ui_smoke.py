@@ -95,6 +95,160 @@ class TestUi(unittest.TestCase):
         self.assertIn("Ponsan:", Path(dxf).read_text(encoding="utf-8", errors="ignore"))
         self.assertIn("esa-s640-foy.pdf", self.win.hint_label.text())
 
+    def test_unit_switch_all_tabs(self):
+        """Birim degisimi tum sekmelere gider ve geri doner."""
+        win = MainWindow()
+        alanlar = []
+        for tab in win._tabs:
+            if hasattr(tab, "set_unit"):
+                alan = getattr(tab, "thickness", None) or getattr(tab, "t")
+                alanlar.append((tab, alan))
+        self.assertEqual(len(alanlar), 7)
+        baslangic = {id(field): field.value() for _, field in alanlar}
+
+        win._set_unit("inç")
+        for tab, field in alanlar:
+            ad = type(tab).__name__
+            self.assertAlmostEqual(field.value(), baslangic[id(field)] / 25.4,
+                                   delta=1e-3, msg=ad)
+            self.assertEqual(field.unit.text(), "in", ad)
+        self.assertAlmostEqual(win.collision_tab.param_fields["base"].value(),
+                               50.0 / 25.4, delta=1e-3)
+        self.assertEqual(win.collision_tab.param_fields["base"].unit.text(), "in")
+        self.assertAlmostEqual(win.optimizer_tab.param_fields["base"].value(),
+                               50.0 / 25.4, delta=1e-3)
+
+        win._set_unit("mm")
+        for tab, field in alanlar:
+            ad = type(tab).__name__
+            self.assertAlmostEqual(field.value(), baslangic[id(field)],
+                                   delta=1e-3, msg=ad)
+            self.assertEqual(field.unit.text(), "mm", ad)
+        self.assertAlmostEqual(win.collision_tab.param_fields["base"].value(),
+                               50.0, delta=1e-3)
+        self.assertAlmostEqual(win.optimizer_tab.param_fields["base"].value(),
+                               50.0, delta=1e-3)
+
+    def _std_bend_sec(self, tab):
+        from PySide6.QtCore import Qt
+        for i in range(tab.template_list.count()):
+            item = tab.template_list.item(i)
+            if item.data(Qt.ItemDataRole.UserRole) == "std_bend":
+                tab.template_list.setCurrentItem(item)
+                return
+        self.fail("std_bend sablonu listede yok")
+
+    def test_template_dialog_accept_applies_values(self):
+        """Sablon diyalogunu onaylamak degerleri Bukum sekmesine yazar."""
+        from unittest import mock
+        from PySide6.QtWidgets import QDialog, QPushButton
+        from katla.widgets import Field
+
+        win = MainWindow()
+        tab = win.templates_tab
+        self._std_bend_sec(tab)
+        win.bend_tab.thickness.set_value(3.0)
+
+        cagrilar = []
+
+        def onayla(dlg):
+            cagrilar.append(dlg)
+            for field in dlg.findChildren(Field):
+                if field.caption.text() == "Kalinlik (mm)":
+                    field.set_value(4.0)
+            for btn in dlg.findChildren(QPushButton):
+                if btn.text() == "Oluştur":
+                    btn.click()
+                    break
+            else:
+                dlg.accept()
+            return dlg.result()
+
+        with mock.patch.object(QDialog, "exec", new=onayla):
+            tab.new_project_from_template()
+
+        self.assertEqual(len(cagrilar), 1)
+        self.assertAlmostEqual(win.bend_tab.thickness.value(), 4.0, places=3)
+        self.assertIn("Yeni proje", tab.batch_log.toPlainText())
+        self.assertIn("Büküm sekmesine", tab.batch_log.toPlainText())
+
+    def test_template_dialog_cancel_changes_nothing(self):
+        """Sablon diyalogunu iptal etmek hicbir alani degistirmez."""
+        from unittest import mock
+        from PySide6.QtWidgets import QDialog
+
+        win = MainWindow()
+        tab = win.templates_tab
+        self._std_bend_sec(tab)
+        win.bend_tab.thickness.set_value(3.0)
+
+        with mock.patch.object(QDialog, "exec", return_value=0):
+            tab.new_project_from_template()
+
+        self.assertAlmostEqual(win.bend_tab.thickness.value(), 3.0, places=3)
+        self.assertNotIn("Yeni proje", tab.batch_log.toPlainText())
+
+    def test_material_dialog_accept_adds_grade(self):
+        """Yeni malzeme diyalogunu onaylamak nuansi ekler ve tabloyu tazeler."""
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from PySide6.QtWidgets import QDialog, QLineEdit, QPushButton
+        from katla.material_db import MaterialDatabase
+
+        win = MainWindow()
+        tab = win.material_tab
+        with tempfile.TemporaryDirectory() as tmp:
+            db = MaterialDatabase(path=Path(tmp) / "material_db.json")
+
+            def onayla(dlg):
+                for edit in dlg.findChildren(QLineEdit):
+                    if edit.placeholderText().startswith("ör. S460 Yapı"):
+                        edit.setText("T600 Deneme")
+                    elif edit.placeholderText() == "ör. S460":
+                        edit.setText("T600")
+                for btn in dlg.findChildren(QPushButton):
+                    if btn.text() == "Ekle":
+                        btn.click()
+                        break
+                else:
+                    dlg.accept()
+                return dlg.result()
+
+            with mock.patch("katla.material_db.get_material_database",
+                            return_value=db), \
+                    mock.patch.object(QDialog, "exec", new=onayla):
+                tab.add_material()
+
+            eklenen = db.get_grade("T600")
+            self.assertIsNotNone(eklenen)
+            self.assertEqual(eklenen.name, "T600 Deneme")
+            kodlar = [tab.material_table.item(r, 0).text()
+                      for r in range(tab.material_table.rowCount())]
+            self.assertIn("T600", kodlar)
+            self.assertEqual(len(kodlar), len(db.get_all_grades()))
+        self.assertIn("T600", tab.compare_text.toPlainText())
+
+    def test_material_dialog_cancel_adds_nothing(self):
+        """Yeni malzeme diyalogunu iptal etmek kayit eklemez."""
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from PySide6.QtWidgets import QDialog
+        from katla.material_db import MaterialDatabase
+
+        win = MainWindow()
+        tab = win.material_tab
+        onceki = tab.material_table.rowCount()
+        with tempfile.TemporaryDirectory() as tmp:
+            db = MaterialDatabase(path=Path(tmp) / "material_db.json")
+            with mock.patch("katla.material_db.get_material_database",
+                            return_value=db), \
+                    mock.patch.object(QDialog, "exec", return_value=0):
+                tab.add_material()
+            self.assertIsNone(db.get_grade("T600"))
+        self.assertEqual(tab.material_table.rowCount(), onceki)
+
     def test_render(self):
         self.win.resize(1400, 880)
         self.win.show()
