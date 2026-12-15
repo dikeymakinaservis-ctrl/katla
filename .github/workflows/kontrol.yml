@@ -10,6 +10,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Gizli bilgi taramasi commit gecmisini de okur.
+          fetch-depth: 0
 
       - uses: actions/setup-python@v7
         with:
