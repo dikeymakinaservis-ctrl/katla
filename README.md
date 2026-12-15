@@ -70,8 +70,13 @@ Windows'ta `python` PATH'te değilse tam yol kullanın
 Tekrar paketlemek için:
 
 ```powershell
-python -m PyInstaller --noconfirm --onefile --windowed --name Katla --icon build\katla.ico run.py
+python tools\make_version_info.py          # sürüm kaynağı: katla\__init__.py
+python -m PyInstaller --noconfirm Katla.spec
+.\dist\Katla.exe --selftest                # ekransız açılış sınaması (çıkış kodu 0)
 ```
+
+Sürüm yalnız `katla/__init__.py` içindeki `__version__` satırından gelir.
+`main_window.py` ve `tools/version_info.txt` aynı değeri kullanır.
 
 ## Ekran görüntüleri
 

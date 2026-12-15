@@ -1,8 +1,8 @@
-"""BENDIQ'u konsol penceresi olmadan baslatir (cift tiklamak icin)."""
+"""Katla'yi konsol penceresi olmadan baslatir (cift tiklamak icin)."""
 
 import sys
 
-from bendiq.app import main
+from katla.app import main
 
 if __name__ == "__main__":
     sys.exit(main())

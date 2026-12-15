@@ -1,6 +1,7 @@
 """Katla - Ana paket."""
 
-__version__ = "3.0"
+# Surum tek kaynak: bu satir. main_window ve tools/make_version_info.py buradan okur.
+__version__ = "3.1"
 
 # Core matematik
 from .core import (

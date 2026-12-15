@@ -362,5 +362,17 @@ class TestFormat(unittest.TestCase):
         self.assertEqual(fmt(100.0, 0), "100")
 
 
+class TestSurum(unittest.TestCase):
+    def test_surum_tek_kaynak(self):
+        from katla import __version__
+        from katla.main_window import APP_VERSION
+        from tools.make_version_info import surum_oku, surum_bilgisi
+
+        self.assertEqual(APP_VERSION, __version__)
+        self.assertEqual(surum_oku(), __version__)
+        dosya = Path(__file__).resolve().parent.parent / "tools" / "version_info.txt"
+        self.assertEqual(dosya.read_text(encoding="utf-8"), surum_bilgisi(__version__))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

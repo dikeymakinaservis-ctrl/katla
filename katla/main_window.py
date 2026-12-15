@@ -12,13 +12,13 @@ from PySide6.QtWidgets import (
     QMessageBox, QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from . import theme
+from . import __version__, theme
 from .core import MATERIALS
 from .views import BendTab, ConeTab, ProfileTab, CollisionTab, OptimizerTab, CostTab, SimulationTab, TemplatesTab, MaterialTab
 
 APP_NAME = "Katla"
 APP_SUB = "Abkant pres açınım ve büküm hesaplayıcı"
-APP_VERSION = "3.0"
+APP_VERSION = __version__
 
 
 class MainWindow(QMainWindow):
