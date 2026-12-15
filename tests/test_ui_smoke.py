@@ -189,24 +189,25 @@ class TestUi(unittest.TestCase):
         self.assertNotIn("Yeni proje", tab.batch_log.toPlainText())
 
     def test_material_dialog_accept_adds_grade(self):
-        """Yeni malzeme diyalogunu onaylamak nuansi ekler ve tabloyu tazeler."""
+        """Gecerli kod eklenir; bos veya var olan kod uyari verir."""
         import tempfile
         from pathlib import Path
         from unittest import mock
-        from PySide6.QtWidgets import QDialog, QLineEdit, QPushButton
+        from PySide6.QtWidgets import QDialog, QLineEdit, QMessageBox, QPushButton
         from katla.material_db import MaterialDatabase
 
         win = MainWindow()
         tab = win.material_tab
         with tempfile.TemporaryDirectory() as tmp:
             db = MaterialDatabase(path=Path(tmp) / "material_db.json")
+            durum = {"kod": "T600", "ad": "T600 Deneme"}
 
             def onayla(dlg):
                 for edit in dlg.findChildren(QLineEdit):
                     if edit.placeholderText().startswith("ör. S460 Yapı"):
-                        edit.setText("T600 Deneme")
+                        edit.setText(durum["ad"])
                     elif edit.placeholderText() == "ör. S460":
-                        edit.setText("T600")
+                        edit.setText(durum["kod"])
                 for btn in dlg.findChildren(QPushButton):
                     if btn.text() == "Ekle":
                         btn.click()
@@ -215,17 +216,42 @@ class TestUi(unittest.TestCase):
                     dlg.accept()
                 return dlg.result()
 
-            with mock.patch("katla.material_db.get_material_database",
-                            return_value=db), \
-                    mock.patch.object(QDialog, "exec", new=onayla):
-                tab.add_material()
+            def dene():
+                with mock.patch("katla.material_db.get_material_database",
+                                return_value=db), \
+                        mock.patch.object(QDialog, "exec", new=onayla), \
+                        mock.patch.object(QMessageBox, "warning") as uyari:
+                    tab.add_material()
+                return uyari
 
+            # 1) Gecerli yeni kod: eklenir, tablo tazelenir.
+            uyari = dene()
+            self.assertEqual(uyari.call_count, 0)
             eklenen = db.get_grade("T600")
             self.assertIsNotNone(eklenen)
             self.assertEqual(eklenen.name, "T600 Deneme")
             kodlar = [tab.material_table.item(r, 0).text()
                       for r in range(tab.material_table.rowCount())]
             self.assertIn("T600", kodlar)
+            self.assertEqual(len(kodlar), len(db.get_all_grades()))
+
+            # 2) Bos kod: uyari cikar, yeni kayit olmaz.
+            onceki = len(db.get_all_grades())
+            durum.update({"kod": "   ", "ad": "Bos Kod"})
+            uyari = dene()
+            self.assertEqual(uyari.call_count, 1)
+            self.assertIn("boş", uyari.call_args[0][2].lower())
+            self.assertEqual(len(db.get_all_grades()), onceki)
+
+            # 3) Var olan kod: uyari cikar, kayit ezilmez.
+            durum.update({"kod": "T600", "ad": "Yeni Ad"})
+            uyari = dene()
+            self.assertEqual(uyari.call_count, 1)
+            self.assertIn("zaten var", uyari.call_args[0][2])
+            self.assertEqual(db.get_grade("T600").name, "T600 Deneme")
+            self.assertEqual(len(db.get_all_grades()), onceki)
+            kodlar = [tab.material_table.item(r, 0).text()
+                      for r in range(tab.material_table.rowCount())]
             self.assertEqual(len(kodlar), len(db.get_all_grades()))
         self.assertIn("T600", tab.compare_text.toPlainText())
 
