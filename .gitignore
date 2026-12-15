@@ -11,3 +11,11 @@ venv/
 
 # Calisma zamani dosyalari
 *.log
+
+# Gizli dosyalar
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.pfx
