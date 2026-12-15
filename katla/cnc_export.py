@@ -29,9 +29,7 @@ class CNCFormat(Enum):
     SALVAGNINI = "salvagnini"   # Salvagnini Stream
 
 
-class BendDirection(Enum):
-    UP = "up"       # Ponson yukari (standart)
-    DOWN = "down"   # Ponson asagi (ters büküm)
+from .unfolding import BendDirection  # tek tanim: unfolding
 
 
 @dataclass

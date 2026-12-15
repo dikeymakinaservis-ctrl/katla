@@ -25,7 +25,7 @@ class TestUi(unittest.TestCase):
         cls.win = MainWindow()
 
     def test_tabs_switch(self):
-        for i in range(3):
+        for i in range(len(self.win._tabs)):
             self.win._select_tab(i)
             self.assertEqual(self.win.stack.currentIndex(), i)
 

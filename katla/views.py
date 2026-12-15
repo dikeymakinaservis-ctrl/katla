@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import uuid
+from datetime import datetime
+from pathlib import Path
+
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
-    QScrollArea, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
-    QDialog, QListWidget, QListWidgetItem, QTextEdit,
+    QApplication, QAbstractItemView, QFileDialog, QFrame, QGridLayout,
+    QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QScrollArea, QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget, QDialog, QListWidget, QListWidgetItem, QTextEdit,
 )
 
 from . import theme
@@ -43,19 +48,26 @@ _PROFILE_PARAMS: dict[str, list[str]] = {
 }
 
 
-def _fill_profile_params(container: QVBoxLayout, profile_type: str) -> dict:
+def _fill_profile_params(container: QVBoxLayout, profile_type: str,
+                         unit: str = "mm", values: dict | None = None) -> dict:
     """Profil parametre alanlarini (yeniden) kurar. Açı: derece, 90° varsayilan."""
     while container.count():
         item = container.takeAt(0)
         if item.widget():
             item.widget().deleteLater()
 
+    suffix = "mm" if unit == "mm" else "in"
+    varsayilan = 50.0 if unit == "mm" else 50.0 / INCH
     fields = {}
     for name in _PROFILE_PARAMS.get(profile_type, ["base", "leg", "angle"]):
         if name == "angle":
             field = Field("Açı", "°", 90.0, 1)
         else:
-            field = Field(name.capitalize(), "mm", 50.0, 1)
+            field = Field(name.capitalize(), suffix, varsayilan, 1)
+            if unit != "mm":
+                field.set_decimals(4)
+        if values and name in values:
+            field.set_value(float(values[name]))
         fields[name] = field
         container.addWidget(field)
     return fields
@@ -566,17 +578,49 @@ class BendTab(QWidget):
         return (self._selected_punch.code if self._selected_punch else "",
                 self._selected_die.code if self._selected_die else "")
 
+    def tool_state(self) -> dict:
+        """Secili takimlarin kodlarini dondurur (proje kaydi icin)."""
+        return {
+            "punch": self._selected_punch.code if self._selected_punch else "",
+            "die": self._selected_die.code if self._selected_die else "",
+            "upper_holder": self._selected_upper_holder.code if self._selected_upper_holder else "",
+            "lower_holder": self._selected_lower_holder.code if self._selected_lower_holder else "",
+        }
+
+    def set_tool_codes(self, codes: dict) -> None:
+        """Kayitli takim kodlarini secer ve etiketleri gunceller."""
+        from .tooling import get_tool
+
+        self._selected_punch = get_tool(codes.get("punch", ""))
+        self._selected_die = get_tool(codes.get("die", ""))
+        self._selected_upper_holder = get_tool(codes.get("upper_holder", ""))
+        self._selected_lower_holder = get_tool(codes.get("lower_holder", ""))
+
+        dugme = ((self.punch_btn, self.punch_label, "Ponson Seç", "Ponson", self._selected_punch),
+                 (self.die_btn, self.die_label, "Kalıp Seç", "Kalıp", self._selected_die),
+                 (self.upper_holder_btn, self.upper_holder_label, "Üst Tutucu", "Üst", self._selected_upper_holder),
+                 (self.lower_holder_btn, self.lower_holder_label, "Alt Tutucu", "Alt", self._selected_lower_holder))
+        for btn, etiket, bos_btn, on_ek, tool in dugme:
+            if tool is None:
+                btn.setText(bos_btn)
+                etiket.setText("Seçilmedi")
+            else:
+                btn.setText(f"{on_ek}: {tool.code}")
+                ek = ""
+                if tool.tool_type == ToolType.DIE:
+                    ek = f"V{tool.v_opening}, {tool.length:.0f}mm"
+                elif tool.tool_type == ToolType.PUNCH:
+                    ek = f"{tool.length:.0f}mm, {tool.angle}°"
+                else:
+                    ek = f"{tool.length:.0f}mm"
+                etiket.setText(f"{tool.name} ({ek})")
+
     def _suggest_die(self) -> None:
         t = self.thickness.value()
         options = recommend_die(t)
         if options:
             ideal = min(options, key=lambda v: abs(v - 8 * t))
             self.v_die.set_value(ideal)
-            # Die combodan uygun V aciligina uygun olanı seç
-            die_names = [t.display_name() for t in get_dies(ToolStyle.PROMECAM)]
-            matching = [n for n in die_names if f"V{ideal:.0f}" in n]
-            if matching:
-                self.die_combo.set_current_text(matching[0])
             self.refresh()
 
     # ------------------------------------------------------------------
@@ -813,6 +857,21 @@ class ProfileTab(QWidget):
             row.index = i
             row.length.set_suffix(f"Kenar {i + 1}")
 
+    def set_segments(self, segments) -> None:
+        """Sablondan gelen kenarlari (uzunluk, aci) listeye yazar."""
+        m = self._to_mm()
+        for row in self._rows:
+            self.rows_layout.removeWidget(row)
+            row.setParent(None)
+            row.deleteLater()
+        self._rows.clear()
+        for seg in segments:
+            self._append(seg.length / m, seg.angle)
+        if not self._rows:
+            self._append(40.0, 0.0)
+        self._reindex()
+        self.refresh()
+
     def set_unit(self, unit: str) -> None:
         if unit == self._unit:
             return
@@ -1027,6 +1086,7 @@ class ConeTab(QWidget):
 class CollisionTab(QWidget):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
+        self._unit = "mm"
         self._build()
         self.refresh()
 
@@ -1104,10 +1164,33 @@ class CollisionTab(QWidget):
 
     def _update_param_fields(self) -> None:
         self.param_fields = _fill_profile_params(
-            self.params_container, self.profile_type.current_text())
+            self.params_container, self.profile_type.current_text(), self._unit)
 
     def refresh(self) -> None:
-        pass
+        self.check_collisions()
+
+    def _to_mm(self) -> float:
+        return 1.0 if self._unit == "mm" else INCH
+
+    def set_unit(self, unit: str) -> None:
+        if unit == self._unit:
+            return
+        factor = INCH if unit == "mm" else 1.0 / INCH
+        suffix = "mm" if unit == "mm" else "in"
+        for field in (self.thickness, self.v_die, self.radius):
+            value = field.value() * factor
+            field.set_unit(suffix)
+            field.set_decimals(4 if unit != "mm" else field.base_decimals)
+            field.set_value(value)
+        for name, field in self.param_fields.items():
+            if name == "angle":
+                continue
+            value = field.value() * factor
+            field.set_unit(suffix)
+            field.set_decimals(4 if unit != "mm" else field.base_decimals)
+            field.set_value(value)
+        self._unit = unit
+        self.refresh()
 
     def check_collisions(self) -> None:
         from .collision import check_sequence_collisions, Severity
@@ -1115,15 +1198,16 @@ class CollisionTab(QWidget):
 
         try:
             # Profil parametrelerini topla
+            m = self._to_mm()
             params = {}
             for name, field in self.param_fields.items():
-                params[name] = field.value()
+                params[name] = field.value() if name == "angle" else field.value() * m
 
             ptype = self.profile_type.current_text()
             mat = self.mat.current_text()
-            thickness = self.thickness.value()
-            v_die = self.v_die.value()
-            radius = self.radius.value()
+            thickness = self.thickness.value() * m
+            v_die = self.v_die.value() * m
+            radius = self.radius.value() * m
             punch_code = self.punch.current_text()
             die_code = self.die.current_text()
             upper_holder = self.upper_holder.current_text() or None
@@ -1159,6 +1243,14 @@ class CollisionTab(QWidget):
         except Exception as e:
             self.results_text.setPlainText(f"Hata: {e}")
 
+    def export_pdf(self, path: str) -> None:
+        suffix = "mm" if self._unit == "mm" else "in"
+        report.export_text(
+            path, "Çarpışma raporu",
+            f"{self.mat.current_text()} · t = {fmt(self.thickness.value(), 2)} {suffix}"
+            f" · V = {fmt(self.v_die.value(), 1)} {suffix}",
+            self.results_text.toPlainText().splitlines())
+
 
 # ===========================================================================
 # Büküm Sırası Optimizasyonu Sekmesi
@@ -1167,6 +1259,7 @@ class CollisionTab(QWidget):
 class OptimizerTab(QWidget):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
+        self._unit = "mm"
         self._build()
         self.refresh()
 
@@ -1263,10 +1356,33 @@ class OptimizerTab(QWidget):
 
     def _update_param_fields(self) -> None:
         self.param_fields = _fill_profile_params(
-            self.params_container, self.profile_type.current_text())
+            self.params_container, self.profile_type.current_text(), self._unit)
 
     def refresh(self) -> None:
-        pass
+        self.optimize()
+
+    def _to_mm(self) -> float:
+        return 1.0 if self._unit == "mm" else INCH
+
+    def set_unit(self, unit: str) -> None:
+        if unit == self._unit:
+            return
+        factor = INCH if unit == "mm" else 1.0 / INCH
+        suffix = "mm" if unit == "mm" else "in"
+        for field in (self.thickness, self.v_die, self.radius):
+            value = field.value() * factor
+            field.set_unit(suffix)
+            field.set_decimals(4 if unit != "mm" else field.base_decimals)
+            field.set_value(value)
+        for name, field in self.param_fields.items():
+            if name == "angle":
+                continue
+            value = field.value() * factor
+            field.set_unit(suffix)
+            field.set_decimals(4 if unit != "mm" else field.base_decimals)
+            field.set_value(value)
+        self._unit = unit
+        self.refresh()
 
     def optimize(self) -> None:
         from .optimizer import optimize_bend_sequence, OptimizationGoal, OptimizationConfig
@@ -1274,15 +1390,16 @@ class OptimizerTab(QWidget):
         from .collision import check_sequence_collisions
 
         try:
+            m = self._to_mm()
             params = {}
             for name, field in self.param_fields.items():
-                params[name] = field.value()
+                params[name] = field.value() if name == "angle" else field.value() * m
 
             ptype = self.profile_type.current_text()
             mat = self.mat.current_text()
-            thickness = self.thickness.value()
-            v_die = self.v_die.value()
-            radius = self.radius.value()
+            thickness = self.thickness.value() * m
+            v_die = self.v_die.value() * m
+            radius = self.radius.value() * m
             punch_code = self.punch.current_text()
             die_code = self.die.current_text()
             machine_name = self.machine.current_text() or None
@@ -1290,13 +1407,7 @@ class OptimizerTab(QWidget):
             goal = OptimizationGoal(self.goal.current_text())
             config = OptimizationConfig(goal=goal)
 
-            segs = create_profile_segments(self.profile_type.current_text(), {
-                name: field.value() for name, field in self.param_fields.items()
-            })
-            calc = calculate_profile(self.profile_type.current_text(),
-                                     {name: field.value() for name, field in self.param_fields.items()},
-                                     self.mat.current_text(), self.thickness.value(),
-                                     self.radius.value(), self.v_die.value())
+            calc = calculate_profile(ptype, params, mat, thickness, radius, v_die)
 
             punch_codes = [self.punch.current_text()] * len(calc.segments)
             die_codes = [self.die.current_text()] * len(calc.segments)
@@ -1315,14 +1426,27 @@ class OptimizerTab(QWidget):
             lines.append(f"Takım değişimleri: {seq.tool_changes}")
             lines.append(f"Tahmini süre: {seq.estimated_cycle_time:.1f} sn")
             lines.append("")
-            lines.append("Sıralama:")
+            k = 1.0 / m
+            suffix = "mm" if self._unit == "mm" else "in"
+            lines.append(f"Sıralama (birim: {suffix}):")
             for i, step in enumerate(seq.steps):
-                lines.append(f"  {i+1}. Segment {step.original_index+1}: {step.length:.1f}mm, {step.angle:.1f}°, X={step.backgauge_x:.1f}mm")
+                lines.append(f"  {i+1}. Segment {step.original_index+1}: "
+                             f"{step.length * k:.1f} {suffix}, {step.angle:.1f}°, "
+                             f"X={step.backgauge_x * k:.1f} {suffix}")
+            lines.append("Not: Dayama X ön değerdir; R/Z ve yönü ESA S640 kendi hesaplar.")
 
             self.results_text.setPlainText("\n".join(lines))
 
         except Exception as e:
             self.results_text.setPlainText(f"Hata: {e}")
+
+    def export_pdf(self, path: str) -> None:
+        suffix = "mm" if self._unit == "mm" else "in"
+        report.export_text(
+            path, "Büküm sırası optimizasyonu",
+            f"{self.mat.current_text()} · t = {fmt(self.thickness.value(), 2)} {suffix}"
+            f" · hedef: {self.goal.current_text()}",
+            self.results_text.toPlainText().splitlines())
 
 
 # ===========================================================================
@@ -1358,6 +1482,9 @@ class CostTab(QWidget):
 
         self.machine = ComboField("Makine", [""] + [m.name for m in list_machines()])
         body.addWidget(self.machine)
+        self.punch = ComboField("Ponson", [t.code for t in get_tools_by_type(ToolType.PUNCH)])
+        self.die = ComboField("Kalıp", [t.code for t in get_tools_by_type(ToolType.DIE)])
+        body.addWidget(FieldRow(self.punch, self.die))
 
         self.bend_count = Field("Büküm Sayısı", "adet", 3, 0)
         self.setup_time = Field("Kurulum (dk)", "dk", 30.0, 1)
@@ -1426,8 +1553,26 @@ class CostTab(QWidget):
 
         root.addLayout(right, 1)
 
+        for field in (self.thickness, self.width, self.length, self.bend_count,
+                      self.setup_time, self.overhead, self.margin, self.scrap):
+            field.valueChanged.connect(lambda _v: self.refresh())
+        self.mat.currentIndexChanged.connect(lambda _i: self.refresh())
+
     def refresh(self) -> None:
-        pass
+        self.calculate()
+
+    def set_unit(self, unit: str) -> None:
+        if unit == self._unit:
+            return
+        factor = INCH if unit == "mm" else 1.0 / INCH
+        suffix = "mm" if unit == "mm" else "in"
+        for field in (self.thickness, self.width, self.length):
+            value = field.value() * factor
+            field.set_unit(suffix)
+            field.set_decimals(4 if unit != "mm" else field.base_decimals)
+            field.set_value(value)
+        self._unit = unit
+        self.refresh()
 
     def calculate(self) -> None:
         from .cost_estimation import estimate_total_cost
@@ -1464,6 +1609,9 @@ class CostTab(QWidget):
                 calc,
                 material_name=mat,
                 machine_name=machine,
+                punch_code=self.punch.current_text(),
+                die_code=self.die.current_text(),
+                width=w_mm,
                 overhead_percent=overhead,
                 profit_margin_percent=margin,
                 scrap_rate=scrap / 100,
@@ -1482,15 +1630,33 @@ class CostTab(QWidget):
             weight_kg = calc.flat_length / 1000.0 * (w_mm / 1000.0) * (t_mm / 1000.0) * 7850.0
             self.t_per_kg.set_value(f"{est.total / max(1, weight_kg):,.2f}", "TL")
 
-            self.results_text.setPlainText(str(est.breakdown))
+            self.results_text.setPlainText(self._ozet(est))
 
         except Exception as e:
-            import traceback
-            traceback.print_exc()
             self.results_text.setPlainText(f"Hata: {e}")
 
-    def refresh(self) -> None:
-        pass
+    def _ozet(self, est) -> str:
+        """Maliyet dokumunu okunur satirlara cevirir."""
+        adlar = {
+            "material": "Malzeme", "machine_time": "Makine süresi",
+            "labor": "İşçilik", "tool_wear": "Takım aşınımı",
+            "setup": "Kurulum", "handling": "Yükleme/boşaltma",
+            "quality": "Kalite kontrol", "scrap": "Hurda", "overhead": "Genel gider",
+        }
+        lines = [f"Genel toplam: {fmt(est.total, 2)} TL",
+                 f"Kâr marjı: {fmt(est.profit_margin, 2)} TL", ""]
+        for b in est.breakdown:
+            ad = adlar.get(b.component.value, b.component.value)
+            lines.append(f"{ad:<18}: {fmt(b.total_cost, 2)} TL")
+        return "\n".join(lines)
+
+    def export_pdf(self, path: str) -> None:
+        suffix = "mm" if self._unit == "mm" else "in"
+        report.export_text(
+            path, "Maliyet tahmini",
+            f"{self.mat.current_text()} · t = {fmt(self.thickness.value(), 2)} {suffix}"
+            f" · {fmt(self.width.value(), 0)} × {fmt(self.length.value(), 0)} {suffix}",
+            self.results_text.toPlainText().splitlines())
 
     def _to_mm(self) -> float:
         return 1.0 if self._unit == "mm" else INCH
@@ -1516,8 +1682,17 @@ class SimulationTab(QWidget):
         self._wire_scene_updates()
 
     def set_unit(self, unit: str) -> None:
-        """Simulasyon girdileri her zaman mm'dir; birim degisimi kabul edilir."""
+        if unit == self._unit:
+            return
+        factor = INCH if unit == "mm" else 1.0 / INCH
+        suffix = "mm" if unit == "mm" else "in"
+        for field in (self.thickness, self.v_die, self.radius, self.leg_a, self.leg_b):
+            value = field.value() * factor
+            field.set_unit(suffix)
+            field.set_decimals(4 if unit != "mm" else field.base_decimals)
+            field.set_value(value)
         self._unit = unit
+        self._refresh_idle()
 
     def _to_mm(self) -> float:
         return 1.0 if self._unit == "mm" else INCH
@@ -1566,6 +1741,11 @@ class SimulationTab(QWidget):
         btn_pause.setObjectName("ghost")
         btn_pause.clicked.connect(self.pause_simulation)
         body.addWidget(btn_pause)
+
+        btn_resume = QPushButton("Devam Et")
+        btn_resume.setObjectName("ghost")
+        btn_resume.clicked.connect(self.resume_simulation)
+        body.addWidget(btn_resume)
 
         btn_export = QPushButton("Kareleri Kaydet (JSON)")
         btn_export.setObjectName("ghost")
@@ -1623,32 +1803,33 @@ class SimulationTab(QWidget):
 
         try:
             self._stop_timer()
+            m = self._to_mm()
             bend = SingleBend(
                 material=self.mat.current_text(),
-                thickness=self.thickness.value(),
-                v_die=self.v_die.value(),
-                radius=self.radius.value(),
+                thickness=self.thickness.value() * m,
+                v_die=self.v_die.value() * m,
+                radius=self.radius.value() * m,
                 angle=self.angle.value(),
-                leg_a=self.leg_a.value(),
-                leg_b=self.leg_b.value(),
+                leg_a=self.leg_a.value() * m,
+                leg_b=self.leg_b.value() * m,
                 length_m=self.length_m.value(),
                 punch_code=self.punch.current_text(),
                 die_code=self.die.current_text(),
             ).compute()
 
             # Profili olustur - tek büküm icin tek segment
-            t_mm = self.thickness.value() * self._to_mm()
+            t_mm = self.thickness.value() * m
             params = {
-                "leg_a": self.leg_a.value() * self._to_mm(),
-                "leg_b": self.leg_b.value() * self._to_mm(),
+                "leg_a": self.leg_a.value() * m,
+                "leg_b": self.leg_b.value() * m,
                 "angle": self.angle.value(),
             }
             calc = calculate_profile(
                 "corner_bend_l", params,
                 self.mat.current_text(),
                 t_mm,
-                self.radius.value() * self._to_mm(),
-                self.v_die.value() * self._to_mm(),
+                self.radius.value() * m,
+                self.v_die.value() * m,
             )
 
             config = SimulationConfig(
@@ -1662,10 +1843,10 @@ class SimulationTab(QWidget):
                 self.punch.current_text(), self.die.current_text(),
                 self.machine.current_text() or "",
                 self.mat.current_text(),
-                self.thickness.value() * self._to_mm(),
-                self.radius.value() * self._to_mm(),
-                self.v_die.value() * self._to_mm(),
-                self.length_m.value() * self._to_mm() * 1000.0,
+                self.thickness.value() * m,
+                self.radius.value() * m,
+                self.v_die.value() * m,
+                self.length_m.value() * 1000.0,
             )
 
             result = self.simulator.run()
@@ -1686,10 +1867,9 @@ class SimulationTab(QWidget):
             self.timer.start(interval)
 
         except Exception as e:
-            import traceback
-            traceback.print_exc()
             self.t_frame.set_value("Hata", "")
-            self.t_time.set_value(str(e), "")
+            self.t_time.set_value("-", "")
+            QMessageBox.warning(self, "Simülasyon başlatılamadı", str(e))
 
     def _show_frame(self, index: int) -> None:
         """Tek kareyi onizlemede ve istatistiklerde goster."""
@@ -1773,6 +1953,15 @@ class SimulationTab(QWidget):
         if self.simulator:
             self.simulator.pause()
 
+    def resume_simulation(self) -> None:
+        """Duraklatilan oynatmayi kaldigi kareden surdurur."""
+        if not self._frames or self._frame_index >= len(self._frames) - 1:
+            return
+        if self.simulator:
+            self.simulator.resume()
+        interval = max(10, int(round(1000.0 / max(1, int(self.fps.value())))))
+        self.timer.start(interval)
+
     def stop_simulation(self) -> None:
         """Oynatmayi durdurur."""
         self._stop_timer()
@@ -1780,10 +1969,46 @@ class SimulationTab(QWidget):
         self._frame_index = 0
 
     def export_frames(self) -> None:
-        from pathlib import Path
-        path = str(Path.home() / "Desktop" / "katla_simulation_frames.json")
-        if self.simulator and self.simulator.export_frames_json(path):
-            print(f"Kaydedildi: {path}")
+        if not self.simulator or not self._frames:
+            QMessageBox.information(self, "Kareleri kaydet",
+                                    "Önce simülasyonu başlatın.")
+            return
+        path, _filter = QFileDialog.getSaveFileName(
+            self, "Simülasyon karelerini kaydet",
+            str(Path.home() / "katla_simulation_frames.json"),
+            "JSON (*.json)")
+        if not path:
+            return
+        if not self.simulator.export_frames_json(path):
+            QMessageBox.warning(self, "Kareler kaydedilemedi",
+                                "Dosya yazılamadı: " + path)
+            return
+        QMessageBox.information(self, "Kareler kaydedildi", path)
+
+    def export_pdf(self, path: str) -> None:
+        suffix = "mm" if self._unit == "mm" else "in"
+        rows = [
+            ("Malzeme", self.mat.current_text()),
+            ("Kalınlık", f"{fmt(self.thickness.value(), 2)} {suffix}"),
+            ("V kalıp", f"{fmt(self.v_die.value(), 1)} {suffix}"),
+            ("İç yarıçap", f"{fmt(self.radius.value(), 2)} {suffix}"),
+            ("Büküm açısı", f"{fmt(self.angle.value(), 1)}°"),
+            ("Kenar A / B", f"{fmt(self.leg_a.value(), 1)} / {fmt(self.leg_b.value(), 1)} {suffix}"),
+            ("Büküm boyu", f"{fmt(self.length_m.value(), 2)} m"),
+            ("Ponsan / Kalıp", f"{self.punch.current_text()} / {self.die.current_text()}"),
+        ]
+        lines = []
+        if self._frames:
+            frame = self._frames[self._frame_index]
+            lines = [
+                f"Kare: {self._frame_index + 1}/{len(self._frames)}",
+                f"Açı: {fmt(frame.bend_angle_current, 1)}°",
+                f"Kuvvet: {fmt(frame.force_kn, 1)} kN",
+                f"Gerilim: {fmt(frame.max_stress_mpa, 1)} MPa",
+                f"İlerleme: {frame.bend_progress * 100:.0f}%",
+            ]
+        report.export_text(path, "Simülasyon özeti",
+                           "Büküm animasyonu ve kuvvet", lines, rows)
 
 
 # ===========================================================================
@@ -1865,14 +2090,143 @@ class TemplatesTab(QWidget):
     def new_project_from_template(self) -> None:
         item = self.template_list.currentItem()
         if not item:
+            self.batch_log.append("Önce bir şablon seçin.")
             return
         key = item.data(Qt.ItemDataRole.UserRole)
         tmpl = BUILTIN_TEMPLATES.get(key)
         if not tmpl:
             return
+        degerler = self._parametre_dialog(tmpl)
+        if degerler is None:
+            return
+        hatalar = tmpl.validate(degerler)
+        if hatalar:
+            QMessageBox.warning(self, "Şablon", "\n".join(hatalar))
+            return
+        hedef = self._sablona_uygula(tmpl, degerler)
+        self.batch_log.append(f"Yeni proje: {tmpl.name} → {hedef}")
 
-        # Basit: parametreleri iste (gercekte dialog acilacak)
-        print(f"Şablon secildi: {tmpl.name}")
+    def _parametre_dialog(self, tmpl: ProjectTemplate):
+        """Sablon parametrelerini soran basit bir dialog."""
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"Yeni proje · {tmpl.name}")
+        dlg.setMinimumWidth(360)
+        layout = QVBoxLayout(dlg)
+        baslik = QLabel(tmpl.description or tmpl.name)
+        baslik.setWordWrap(True)
+        layout.addWidget(baslik)
+        alanlar = {}
+        for param in tmpl.parameters:
+            if param.type == "choice":
+                w = ComboField(param.label, param.choices)
+                w.set_current_text(str(param.default))
+            elif param.type == "bool":
+                w = ComboField(param.label, ["Hayır", "Evet"])
+                w.set_current_text("Evet" if param.default else "Hayır")
+            elif param.type == "str":
+                w = QLineEdit(str(param.default))
+                layout.addWidget(QLabel(param.label))
+            else:
+                ondalik = 0 if param.type == "int" else 2
+                w = Field(param.label, "", float(param.default), ondalik)
+            alanlar[param.name] = (param, w)
+            layout.addWidget(w)
+        dugmeler = QHBoxLayout()
+        dugmeler.addStretch(1)
+        iptal = QPushButton("İptal")
+        iptal.setObjectName("ghost")
+        iptal.clicked.connect(dlg.reject)
+        olustur = QPushButton("Oluştur")
+        olustur.setObjectName("primary")
+        olustur.clicked.connect(dlg.accept)
+        dugmeler.addWidget(iptal)
+        dugmeler.addWidget(olustur)
+        layout.addLayout(dugmeler)
+        if not dlg.exec():
+            return None
+        degerler = {}
+        for name, (param, w) in alanlar.items():
+            if param.type in ("choice", "bool"):
+                degerler[name] = w.current_text()
+            elif param.type == "str":
+                degerler[name] = w.text()
+            elif param.type == "int":
+                degerler[name] = int(w.value())
+            else:
+                degerler[name] = w.value()
+        return degerler
+
+    def _sablona_uygula(self, tmpl: ProjectTemplate, degerler: dict) -> str:
+        """Sablon degerlerini ilgili sekmenin alanlarina yazar."""
+        from .profiles import create_profile_segments
+
+        pencere = self.window()
+        if tmpl.category == TemplateCategory.SINGLE_BEND and hasattr(pencere, "bend_tab"):
+            tab = pencere.bend_tab
+            if degerler.get("material") in MATERIALS:
+                tab.mat.set_current_text(degerler["material"])
+            for anahtar, alan in (("thickness", tab.thickness), ("v_die", tab.v_die),
+                                  ("radius", tab.radius), ("angle", tab.angle),
+                                  ("leg_a", tab.leg_a), ("leg_b", tab.leg_b),
+                                  ("length_m", tab.bend_len)):
+                if isinstance(degerler.get(anahtar), (int, float)):
+                    alan.set_value(float(degerler[anahtar]))
+            if degerler.get("punch_code") or degerler.get("die_code"):
+                tab.set_tool_codes({"punch": degerler.get("punch_code") or "",
+                                    "die": degerler.get("die_code") or "",
+                                    "upper_holder": "", "lower_holder": ""})
+            pencere._select_tab(0)
+            tab.refresh()
+            return "Büküm sekmesine yazıldı"
+        if tmpl.category == TemplateCategory.PROFILE and hasattr(pencere, "profile_tab"):
+            tab = pencere.profile_tab
+            if degerler.get("material") in MATERIALS:
+                tab.mat.set_current_text(degerler["material"])
+            for anahtar, alan in (("thickness", tab.thickness), ("v_die", tab.v_die),
+                                  ("radius", tab.radius)):
+                if isinstance(degerler.get(anahtar), (int, float)):
+                    alan.set_value(float(degerler[anahtar]))
+            params = {k: v for k, v in degerler.items()
+                      if isinstance(v, (int, float)) and k not in ("thickness", "v_die", "radius")}
+            segs = create_profile_segments(
+                tmpl.defaults.get("profile_type", "u_channel"), params)
+            if segs:
+                tab.set_segments(segs)
+            pencere._select_tab(1)
+            return "Profil sekmesine yazıldı"
+        if tmpl.category == TemplateCategory.CONE and hasattr(pencere, "cone_tab"):
+            tab = pencere.cone_tab
+            for anahtar, alan in (("d1", tab.d1), ("d2", tab.d2), ("height", tab.h),
+                                  ("thickness", tab.t), ("pieces", tab.pieces)):
+                if isinstance(degerler.get(anahtar), (int, float)):
+                    alan.set_value(float(degerler[anahtar]))
+            ic = degerler.get("inner_ref") == "Evet"
+            tab.ref.set_current_text("İç ölçü" if ic else "Dış ölçü")
+            pencere._select_tab(2)
+            tab.refresh()
+            return "Koni sekmesine yazıldı"
+        return "toplu işlem ayarları"
+
+    def secili_sablon(self) -> str:
+        item = self.template_list.currentItem()
+        return item.data(Qt.ItemDataRole.UserRole) if item else ""
+
+    def sablon_sec(self, key: str) -> None:
+        for i in range(self.template_list.count()):
+            item = self.template_list.item(i)
+            if item.data(Qt.ItemDataRole.UserRole) == key:
+                self.template_list.setCurrentItem(item)
+                return
+
+    def export_pdf(self, path: str) -> None:
+        tmpl = BUILTIN_TEMPLATES.get(self.secili_sablon())
+        rows = []
+        if tmpl:
+            rows = [("Şablon", tmpl.name), ("Kategori", tmpl.category.value),
+                    ("Açıklama", tmpl.description[:120])]
+        lines = ["Toplu işlem günlüğü:", ""] + self.batch_log.toPlainText().splitlines()
+        report.export_text(path, "Şablonlar ve toplu işlem",
+                           "Proje şablonları", lines, rows)
 
     def run_batch(self) -> None:
         import uuid
@@ -1961,6 +2315,7 @@ class MaterialTab(QWidget):
 
         btn_add = QPushButton("Yeni Malzeme Ekle")
         btn_add.setObjectName("ghost")
+        btn_add.clicked.connect(self.add_material)
         body.addWidget(btn_add)
 
         body.addStretch(1)
@@ -2057,9 +2412,67 @@ class MaterialTab(QWidget):
 
         self.compare_text.setPlainText("\n".join(lines))
 
+    def add_material(self) -> None:
+        """Yeni malzeme nuansini kaydeder ve tabloyu tazeler."""
+        from .material_db import MaterialCategory, MaterialGrade, get_material_database
+        db = get_material_database()
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Yeni malzeme ekle")
+        dlg.setMinimumWidth(360)
+        layout = QVBoxLayout(dlg)
+        layout.addWidget(QLabel("Kod"))
+        kod = QLineEdit()
+        kod.setPlaceholderText("ör. S460")
+        layout.addWidget(kod)
+        layout.addWidget(QLabel("Ad"))
+        ad = QLineEdit()
+        ad.setPlaceholderText("ör. S460 Yapı Çeliği")
+        layout.addWidget(ad)
+        kategori = ComboField("Kategori", [c.value for c in MaterialCategory])
+        cekme = Field("Çekme dayanımı σb", "MPa", 500.0, 0)
+        akma = Field("Akma dayanımı σy", "MPa", 355.0, 0)
+        elastisite = Field("Elastisite modülü E", "GPa", 210.0, 0)
+        yogunluk = Field("Yoğunluk", "kg/m³", 7850.0, 0)
+        for w in (kategori, cekme, akma, elastisite, yogunluk):
+            layout.addWidget(w)
+        dugmeler = QHBoxLayout()
+        dugmeler.addStretch(1)
+        iptal = QPushButton("İptal")
+        iptal.setObjectName("ghost")
+        iptal.clicked.connect(dlg.reject)
+        ekle = QPushButton("Ekle")
+        ekle.setObjectName("primary")
+        ekle.clicked.connect(dlg.accept)
+        dugmeler.addWidget(iptal)
+        dugmeler.addWidget(ekle)
+        layout.addLayout(dugmeler)
+        if not dlg.exec():
+            return
+        k = kod.text().strip()
+        a = ad.text().strip() or k
+        if not k:
+            QMessageBox.warning(self, "Yeni malzeme", "Malzeme kodu boş olamaz.")
+            return
+        if db.get_grade(k) is not None:
+            QMessageBox.warning(self, "Yeni malzeme", f"'{k}' kodu zaten var.")
+            return
+        db.add_grade(MaterialGrade(
+            code=k, name=a, category=MaterialCategory(kategori.current_text()),
+            tensile_strength=cekme.value(), yield_strength=akma.value(),
+            elastic_modulus=elastisite.value(), density=yogunluk.value()))
+        self._populate_material_table()
+        self.compare_text.setPlainText(f"Malzeme eklendi: {k} — {a}")
 
-# Gerekli importlar
-from PySide6.QtWidgets import QTextEdit, QListWidget, QListWidgetItem, QTableWidget, QTableWidgetItem, QAbstractItemView
-from PySide6.QtCore import Qt
-from datetime import datetime
-import uuid
+    def export_pdf(self, path: str) -> None:
+        lines = []
+        for row in range(self.material_table.rowCount()):
+            d = [self.material_table.item(row, col) for col in range(8)]
+            if any(h is None for h in d):
+                continue
+            t = [h.text() for h in d]
+            lines.append(f"{t[0]} | {t[1]} | σb={t[3]} | σy={t[4]} | E={t[5]} | ρ={t[6]} | {t[7]} TL/kg")
+        karsilastirma = self.compare_text.toPlainText().strip()
+        if karsilastirma:
+            lines += ["", "Karşılaştırma:"] + karsilastirma.splitlines()
+        report.export_text(path, "Malzeme listesi",
+                           "Standart malzeme kütüphanesi ve fiyatlar", lines)
