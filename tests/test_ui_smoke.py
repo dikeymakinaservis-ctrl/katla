@@ -249,6 +249,162 @@ class TestUi(unittest.TestCase):
             self.assertIsNone(db.get_grade("T600"))
         self.assertEqual(tab.material_table.rowCount(), onceki)
 
+    def test_project_save_open_all_tabs(self):
+        """Tum sekmelerin girdileri Kaydet/Ac turunda korunur."""
+        import json
+        import tempfile
+        from pathlib import Path
+        from unittest import mock
+        from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+        win = MainWindow()
+        win.bend_tab.thickness.set_value(4.5)
+        win.bend_tab.set_tool_codes({"punch": "PR-01", "die": "PR-D25",
+                                     "upper_holder": "", "lower_holder": ""})
+        win.profile_tab.thickness.set_value(2.5)
+        win.profile_tab._rows[0].length.set_value(71.0)
+        win.cone_tab.d1.set_value(420.0)
+        win.cone_tab.pieces.set_value(3)
+        win.collision_tab.profile_type.set_current_text("omega")
+        win.collision_tab._update_param_fields()
+        win.collision_tab.param_fields["base"].set_value(123.0)
+        win.collision_tab.thickness.set_value(5.0)
+        win.optimizer_tab.goal.set_current_text("min_cycle_time")
+        win.optimizer_tab.thickness.set_value(6.0)
+        win.cost_tab.width.set_value(1500.0)
+        win.cost_tab.bend_count.set_value(7)
+        win.simulation_tab.leg_a.set_value(88.0)
+        win.simulation_tab.fps.set_value(24)
+        win.templates_tab.sablon_sec("cone")
+        win.material_tab.comp_width.set_value(700.0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            yol = os.path.join(tmp, "proje.katla.json")
+            with mock.patch.object(QFileDialog, "getSaveFileName",
+                                   return_value=(yol, "")), \
+                    mock.patch.object(QMessageBox, "warning") as uyari:
+                win.save_project()
+            self.assertEqual(uyari.call_count, 0)
+            self.assertTrue(os.path.isfile(yol))
+            veri = json.loads(Path(yol).read_text(encoding="utf-8"))
+            for anahtar in ("bend", "profile", "cone", "collision", "optimizer",
+                            "cost", "simulation", "templates", "materials"):
+                self.assertIn(anahtar, veri)
+            self.assertIn("Kaydedildi", win.hint_label.text())
+
+            yeni = MainWindow()
+            with mock.patch.object(QFileDialog, "getOpenFileName",
+                                   return_value=(yol, "")), \
+                    mock.patch.object(QMessageBox, "warning") as uyari:
+                yeni.open_project()
+            self.assertEqual(uyari.call_count, 0)
+            self.assertIn("Açıldı", yeni.hint_label.text())
+
+        self.assertAlmostEqual(yeni.bend_tab.thickness.value(), 4.5, places=2)
+        self.assertEqual(yeni.bend_tab.selected_tool_codes(), ("PR-01", "PR-D25"))
+        self.assertAlmostEqual(yeni.profile_tab.thickness.value(), 2.5, places=2)
+        self.assertAlmostEqual(yeni.profile_tab._rows[0].length.value(), 71.0, places=1)
+        self.assertAlmostEqual(yeni.cone_tab.d1.value(), 420.0, places=1)
+        self.assertEqual(int(yeni.cone_tab.pieces.value()), 3)
+        self.assertEqual(yeni.collision_tab.profile_type.current_text(), "omega")
+        self.assertAlmostEqual(yeni.collision_tab.param_fields["base"].value(),
+                               123.0, places=1)
+        self.assertAlmostEqual(yeni.collision_tab.thickness.value(), 5.0, places=2)
+        self.assertEqual(yeni.optimizer_tab.goal.current_text(), "min_cycle_time")
+        self.assertAlmostEqual(yeni.optimizer_tab.thickness.value(), 6.0, places=2)
+        self.assertAlmostEqual(yeni.cost_tab.width.value(), 1500.0, places=0)
+        self.assertEqual(int(yeni.cost_tab.bend_count.value()), 7)
+        self.assertAlmostEqual(yeni.simulation_tab.leg_a.value(), 88.0, places=1)
+        self.assertEqual(int(yeni.simulation_tab.fps.value()), 24)
+        self.assertEqual(yeni.templates_tab.secili_sablon(), "cone")
+        self.assertAlmostEqual(yeni.material_tab.comp_width.value(), 700.0, places=0)
+
+    def test_pdf_export_dialog_all_tabs(self):
+        """PDF dugmesi her sekmede dosya penceresiyle kaydeder."""
+        import tempfile
+        from unittest import mock
+        from PySide6.QtWidgets import QFileDialog, QMessageBox
+        from PySide6.QtPdf import QPdfDocument
+
+        win = MainWindow()
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            for i, tab in enumerate(win._tabs):
+                win._select_tab(i)
+                yol = os.path.join(tmp, f"sekme{i}.pdf")
+                with mock.patch.object(QFileDialog, "getSaveFileName",
+                                       return_value=(yol, "")), \
+                        mock.patch.object(QMessageBox, "warning") as uyari:
+                    win.export_pdf()
+                ad = type(tab).__name__
+                self.assertEqual(uyari.call_count, 0, ad)
+                self.assertTrue(os.path.isfile(yol), ad)
+                self.assertGreater(os.path.getsize(yol), 6000, ad)
+                doc = QPdfDocument()
+                doc.load(yol)
+                self.assertEqual(doc.pageCount(), 1, ad)
+                doc.close()  # Windows'ta gecici klasor silinebilsin
+                del doc
+                self.assertIn(os.path.basename(yol), win.hint_label.text())
+
+            # Iptal: dosya yazilmaz, ipucu degismez.
+            onceki = win.hint_label.text()
+            with mock.patch.object(QFileDialog, "getSaveFileName",
+                                   return_value=("", "")):
+                win.export_pdf()
+            self.assertEqual(win.hint_label.text(), onceki)
+
+    def test_dxf_and_cnc_buttons_write_files(self):
+        """DXF ve CNC dugmeleri dosya penceresiyle dosya yazar."""
+        import tempfile
+        from unittest import mock
+        from PySide6.QtWidgets import (
+            QInputDialog, QFileDialog, QMessageBox, QPushButton,
+        )
+
+        win = MainWindow()
+        dxf_btn = next(b for b in win.findChildren(QPushButton) if b.text() == "DXF")
+        cnc_btn = next(b for b in win.findChildren(QPushButton) if b.text() == "CNC")
+        with tempfile.TemporaryDirectory() as tmp:
+            dxf_yol = os.path.join(tmp, "parca.dxf")
+            with mock.patch.object(QFileDialog, "getSaveFileName",
+                                   return_value=(dxf_yol, "")), \
+                    mock.patch.object(QMessageBox, "warning") as uyari:
+                dxf_btn.click()
+            self.assertEqual(uyari.call_count, 0)
+            self.assertTrue(os.path.isfile(dxf_yol))
+            with open(dxf_yol, encoding="utf-8") as f:
+                self.assertIn("SECTION", f.read())
+
+            cnc_yol = os.path.join(tmp, "program.txt")
+            with mock.patch.object(QInputDialog, "getItem",
+                                   return_value=("generic", True)), \
+                    mock.patch.object(QFileDialog, "getSaveFileName",
+                                      return_value=(cnc_yol, "")), \
+                    mock.patch.object(QMessageBox, "warning") as uyari:
+                cnc_btn.click()
+            self.assertEqual(uyari.call_count, 0)
+            self.assertTrue(os.path.isfile(cnc_yol))
+            with open(cnc_yol, encoding="utf-8") as f:
+                self.assertIn("G00", f.read())
+
+    def test_open_invalid_project_warns(self):
+        """Bozuk proje dosyasi uyari verir, program cokmez."""
+        import tempfile
+        from unittest import mock
+        from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+        win = MainWindow()
+        with tempfile.TemporaryDirectory() as tmp:
+            yol = os.path.join(tmp, "bozuk.katla.json")
+            with open(yol, "w", encoding="utf-8") as f:
+                f.write("{bozuk json")
+            with mock.patch.object(QFileDialog, "getOpenFileName",
+                                   return_value=(yol, "")), \
+                    mock.patch.object(QMessageBox, "warning") as uyari:
+                win.open_project()
+            self.assertEqual(uyari.call_count, 1)
+        self.assertNotIn("Açıldı", win.hint_label.text())
+
     def test_render(self):
         self.win.resize(1400, 880)
         self.win.show()

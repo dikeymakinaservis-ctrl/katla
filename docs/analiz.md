@@ -251,7 +251,7 @@ Katla'da eksik olanlar:
 
 ## 7. 2026-12-15 düzeltme turu
 
-Aşağıdaki maddeler bu turda kapatıldı (80 test geçiyor):
+Aşağıdaki maddeler bu turda kapatıldı (84 test geçiyor):
 
 - "V kalıbı öner" düğmesi: kaldırılan `die_combo` alanı silindi; düğme V değerini önerip yeniliyor.
 - PDF: 9 sekmenin tamamında `export_pdf` var. Çarpışma, Optimizasyon, Maliyet,
