@@ -24,7 +24,7 @@ from .dxf_export import INFO_SATIR_ARALIGI, DxfDocument, kisalt, label_height, \
     place_label, save_dxf_file, text_width
 from .report import MARGIN, LINE, MUTED, _Page, _footer, _header, \
     _kv_grid, _notes, _signatures, _table, _warnings
-from .tool_map import load_tool_map, map_tool_code
+from .tool_map import load_tool_map, map_tool_code, tool_label
 
 MACHINE = "ESA S640"
 
@@ -141,6 +141,14 @@ class EsaJob:
     def machine_die(self) -> str:
         """Kalibin tezgah numarasi; esleme yoksa Katla kodu."""
         return map_tool_code(self.die_code, self.tool_map)
+
+    def punch_label(self) -> str:
+        """Foy/liste icin ponsan adi: esliyse 'P-100 (PR-01)'."""
+        return tool_label(self.punch_code, self.tool_map)
+
+    def die_label(self) -> str:
+        """Foy/liste icin kalip adi: esliyse 'K-24 (PR-D24)'."""
+        return tool_label(self.die_code, self.tool_map)
 
     def correction_for(self, step: "EsaBendStep") -> float:
         """Bu büküm icin gecerli duzeltme (büküm bazli, yoksa is bazli)."""
@@ -285,8 +293,8 @@ def export_job_pdf(job: EsaJob, path: str) -> None:
         ("Kalınlık", f"{fmt(job.thickness, 2)} mm"),
         ("İç yarıçap", f"{fmt(job.radius, 2)} mm"),
         ("V kalıp", f"{fmt(job.v_die, 1)} mm"),
-        ("Ponsan", job.machine_punch() or "—"),
-        ("Kalıp", job.machine_die() or "—"),
+        ("Ponsan", job.punch_label() or "—"),
+        ("Kalıp", job.die_label() or "—"),
         ("Büküm boyu", f"{fmt(job.part_width, 0)} mm"),
         ("Açınım (düz boy)", f"{fmt(job.flat_length, 1)} mm"),
         ("Toplam tonaj", f"{fmt(kn_to_ton(job.tonnage_kn()), 1)} t"),
@@ -530,8 +538,8 @@ def export_steps_pdf(job: EsaJob, path: str) -> None:
     page = _Page(path)
     page.writer.setTitle(f"Katla - {MACHINE} buyuk liste")
     subtitle = (f"{job.part_name} · {job.material} · t = {fmt(job.thickness, 2)} mm · "
-                f"V = {fmt(job.v_die, 1)} mm · Ponsan {job.machine_punch() or '-'} · "
-                f"Kalıp {job.machine_die() or '-'}")
+                f"V = {fmt(job.v_die, 1)} mm · Ponsan {job.punch_label() or '-'} · "
+                f"Kalıp {job.die_label() or '-'}")
     _header(page, f"{MACHINE} · Sahada girilecek değerler", subtitle)
 
     width = page.width - 2 * MARGIN

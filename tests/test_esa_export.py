@@ -24,7 +24,7 @@ from katla.esa_export import (  # noqa: E402
     export_steps_pdf, GAUGE_FINGER, learned_angle_correction,
     learned_bend_corrections, load_angle_learning, record_angle,
 )
-from katla.tool_map import load_tool_map, map_tool_code  # noqa: E402
+from katla.tool_map import load_tool_map, map_tool_code, tool_label  # noqa: E402
 
 
 def _pdf_pages(path: str) -> int:
@@ -270,6 +270,11 @@ class TestEsaExport(unittest.TestCase):
         self.assertEqual(map_tool_code("PR-01", eslesme), "P-100")
         self.assertEqual(map_tool_code("PR-99", eslesme), "PR-99")
         self.assertEqual(map_tool_code("", eslesme), "")
+        self.assertEqual(tool_label("PR-01", eslesme), "P-100 (PR-01)")
+        self.assertEqual(tool_label("PR-99", eslesme), "PR-99")
+        self.assertEqual(tool_label("PR-02", eslesme), "5 (PR-02)")
+        self.assertEqual(tool_label("PR-01", {"PR-01": "PR-01"}), "PR-01")
+        self.assertEqual(tool_label("", eslesme), "")
 
     def test_build_job_reads_default_tool_map(self):
         from unittest import mock
@@ -317,9 +322,10 @@ class TestEsaExport(unittest.TestCase):
         self.assertIn("Kalip;K-24", csv)
 
         kv, baslik = self._pdf_alanlari(job)
-        self.assertIn(("Ponsan", "P-100"), kv)
-        self.assertIn(("Kalıp", "K-24"), kv)
-        self.assertTrue(any("Ponsan P-100" in s and "Kalıp K-24" in s
+        self.assertIn(("Ponsan", "P-100 (PR-01)"), kv)
+        self.assertIn(("Kalıp", "K-24 (PR-D24)"), kv)
+        self.assertTrue(any("Ponsan P-100 (PR-01)" in s and
+                            "Kalıp K-24 (PR-D24)" in s
                             for s in baslik), baslik)
 
     def test_tool_map_unmapped_code_kept(self):
@@ -332,9 +338,11 @@ class TestEsaExport(unittest.TestCase):
         self.assertIn("Kalip;EU-9999", csv)
 
         kv, baslik = self._pdf_alanlari(job)
-        self.assertIn(("Ponsan", "P-100"), kv)
+        self.assertIn(("Ponsan", "P-100 (PR-01)"), kv)
+        # Eslemesi olmayan kalip kodu parantezsiz, oldugu gibi kalir.
         self.assertIn(("Kalıp", "EU-9999"), kv)
-        self.assertTrue(any("Ponsan P-100" in s and "Kalıp EU-9999" in s
+        self.assertTrue(any("Ponsan P-100 (PR-01)" in s and
+                            "Kalıp EU-9999" in s and "(EU-9999)" not in s
                             for s in baslik), baslik)
 
 

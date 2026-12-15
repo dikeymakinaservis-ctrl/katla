@@ -186,7 +186,9 @@ Katla'da eksik olanlar:
    tezgahtaki gerçek ponsan/kalıp numaralarına `~/.katla/tool-map.json`
    dosyasıyla eşlenir (`katla/tool_map.py`). Eşleme ESA S640 föyünde,
    büyük puntolu listede, adımlar CSV'sinde ve DXF bilgi bloğunda
-   kullanılır; eşlemesi olmayan kod olduğu gibi yazılır.
+   kullanılır; eşlemesi olmayan kod olduğu gibi yazılır. Föy ve büyük
+   listede eşlenen takım "tezgah no (Katla kodu)" olarak yazılır
+   (ör. `P-100 (PR-01)`).
 3. **Makine profili yok.** ESA S640 takılı presin gerçek açıklıkları,
    dayama parmakları, R/Z eksenleri, crowning tablosu girilemiyor;
    `MACHINES` listesi örnek/jenerik.
