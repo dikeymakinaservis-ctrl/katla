@@ -24,6 +24,7 @@ from .dxf_export import INFO_SATIR_ARALIGI, DxfDocument, kisalt, label_height, \
     place_label, save_dxf_file, text_width
 from .report import MARGIN, LINE, MUTED, _Page, _footer, _header, \
     _kv_grid, _notes, _signatures, _table, _warnings
+from .tool_map import load_tool_map, map_tool_code
 
 MACHINE = "ESA S640"
 
@@ -131,6 +132,15 @@ class EsaJob:
     warnings: list[str] = field(default_factory=list)
     angle_correction: float = 0.0   # ogrenilmis aci duzeltmesi (derece)
     bend_corrections: dict[int, float] = field(default_factory=dict)
+    tool_map: dict[str, str] = field(default_factory=dict)  # Katla kodu -> tezgah no
+
+    def machine_punch(self) -> str:
+        """Ponsanin tezgah numarasi; esleme yoksa Katla kodu."""
+        return map_tool_code(self.punch_code, self.tool_map)
+
+    def machine_die(self) -> str:
+        """Kalibin tezgah numarasi; esleme yoksa Katla kodu."""
+        return map_tool_code(self.die_code, self.tool_map)
 
     def correction_for(self, step: "EsaBendStep") -> float:
         """Bu büküm icin gecerli duzeltme (büküm bazli, yoksa is bazli)."""
@@ -151,12 +161,17 @@ class EsaJob:
 def build_job(segments: list[tuple[float, float]], material_name: str,
               thickness: float, radius: float, v_die: float,
               part_width: float, punch_code: str = "", die_code: str = "",
-              part_name: str = "Parça") -> EsaJob:
-    """Kenar listesinden (uzunluk, sonraki büküm açısı) ESA isi kurar."""
+              part_name: str = "Parça",
+              tool_map: dict[str, str] | None = None) -> EsaJob:
+    """Kenar listesinden (uzunluk, sonraki büküm açısı) ESA isi kurar.
+
+    tool_map verilmezse ~/.katla/tool-map.json dosyası okunur.
+    """
     job = EsaJob(
         material=material_name, thickness=thickness, radius=radius,
         v_die=v_die, part_width=part_width, punch_code=punch_code,
         die_code=die_code, part_name=part_name, segments=segments,
+        tool_map=(load_tool_map() if tool_map is None else dict(tool_map)),
     )
     segs = [ProfileSegment(max(0.0, length), angle) for length, angle in segments]
     res = compute_profile(segs, material_name, thickness, radius, v_die)
@@ -270,8 +285,8 @@ def export_job_pdf(job: EsaJob, path: str) -> None:
         ("Kalınlık", f"{fmt(job.thickness, 2)} mm"),
         ("İç yarıçap", f"{fmt(job.radius, 2)} mm"),
         ("V kalıp", f"{fmt(job.v_die, 1)} mm"),
-        ("Ponsan", job.punch_code or "—"),
-        ("Kalıp", job.die_code or "—"),
+        ("Ponsan", job.machine_punch() or "—"),
+        ("Kalıp", job.machine_die() or "—"),
         ("Büküm boyu", f"{fmt(job.part_width, 0)} mm"),
         ("Açınım (düz boy)", f"{fmt(job.flat_length, 1)} mm"),
         ("Toplam tonaj", f"{fmt(kn_to_ton(job.tonnage_kn()), 1)} t"),
@@ -475,8 +490,8 @@ def build_flat_dxf(job: EsaJob) -> str:
     ]
     sinir = max(text_width(s, label_h) for s in sabit)
     parca = kisalt(f"Parca: {job.part_name}", label_h, sinir)
-    takim = kisalt(f"Ponsan: {job.punch_code or '-'}  Kalip: {job.die_code or '-'}",
-                   label_h, sinir)
+    takim = kisalt(f"Ponsan: {job.machine_punch() or '-'}  "
+                   f"Kalip: {job.machine_die() or '-'}", label_h, sinir)
     duzeltme = ([f"Aci duzeltmesi: {job.angle_correction:+.2f} derece"]
                 if job.angle_correction else [])
     # Sirasi: baslik, parca, malzeme, kalinlik, V kalip, takim, duzeltme, ...
@@ -503,7 +518,9 @@ def build_steps_csv(job: EsaJob) -> str:
             f"{job.correction_for(step):+.2f}", f"{step.backgauge_x:.1f}",
             f"{step.flat_position:.1f}",
         ]))
-    lines += ["", "Crowning (bomba);S640 kendi hesaplar (Katla hesaplamaz)",
+    lines += ["", f"Ponsan;{job.machine_punch() or '-'}",
+              f"Kalip;{job.machine_die() or '-'}"]
+    lines += ["Crowning (bomba);S640 kendi hesaplar (Katla hesaplamaz)",
               "Cevirme yonu;S640 kendi hesaplar (Katla hesaplamaz)"]
     return "\n".join(lines) + "\n"
 
@@ -513,8 +530,8 @@ def export_steps_pdf(job: EsaJob, path: str) -> None:
     page = _Page(path)
     page.writer.setTitle(f"Katla - {MACHINE} buyuk liste")
     subtitle = (f"{job.part_name} · {job.material} · t = {fmt(job.thickness, 2)} mm · "
-                f"V = {fmt(job.v_die, 1)} mm · Ponsan {job.punch_code or '-'} · "
-                f"Kalıp {job.die_code or '-'}")
+                f"V = {fmt(job.v_die, 1)} mm · Ponsan {job.machine_punch() or '-'} · "
+                f"Kalıp {job.machine_die() or '-'}")
     _header(page, f"{MACHINE} · Sahada girilecek değerler", subtitle)
 
     width = page.width - 2 * MARGIN

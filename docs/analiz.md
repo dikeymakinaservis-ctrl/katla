@@ -182,8 +182,11 @@ Katla'da eksik olanlar:
      listesi (PDF + CSV); — **yapıldı:** `esa-s640-liste.pdf` (büyük
      puntolu) ve `esa-s640-adimlar.csv`;
    - DXF açınım (zaten `dxf_export` var) — S640 DXF içe alabilir.
-2. **Takım kodu eşlemesi yok.** Katla'daki `PROMACAM_PUNCHES` kodları
-   ile tezgahtaki gerçek kalıp numaraları eşlenmeli (kullanıcı tablosu).
+2. **Takım kodu eşlemesi.** — **yapıldı (2026-12-15):** Katla kodları
+   tezgahtaki gerçek ponsan/kalıp numaralarına `~/.katla/tool-map.json`
+   dosyasıyla eşlenir (`katla/tool_map.py`). Eşleme ESA S640 föyünde,
+   büyük puntolu listede, adımlar CSV'sinde ve DXF bilgi bloğunda
+   kullanılır; eşlemesi olmayan kod olduğu gibi yazılır.
 3. **Makine profili yok.** ESA S640 takılı presin gerçek açıklıkları,
    dayama parmakları, R/Z eksenleri, crowning tablosu girilemiyor;
    `MACHINES` listesi örnek/jenerik.

@@ -24,6 +24,7 @@ from katla.esa_export import (  # noqa: E402
     export_steps_pdf, GAUGE_FINGER, learned_angle_correction,
     learned_bend_corrections, load_angle_learning, record_angle,
 )
+from katla.tool_map import load_tool_map, map_tool_code  # noqa: E402
 
 
 def _pdf_pages(path: str) -> int:
@@ -44,7 +45,7 @@ class TestEsaExport(unittest.TestCase):
         cls.tmp = tempfile.mkdtemp(prefix="katla_esa_")
 
     def _job(self, segments, width=1000.0, **kw):
-        ayar = dict(punch_code="P-1", die_code="EU-2067")
+        ayar = dict(punch_code="P-1", die_code="EU-2067", tool_map={})
         ayar.update(kw)
         return build_job(segments, "S235JR", 3.0, 4.0, 24.0, width, **ayar)
 
@@ -58,7 +59,8 @@ class TestEsaExport(unittest.TestCase):
         self.assertGreater(job.tonnage_kn(), 0.0)
 
     def test_auto_tool_codes(self):
-        job = build_job([(50.0, 90.0), (50.0, 0.0)], "S235JR", 3.0, 4.0, 24.0, 1000.0)
+        job = build_job([(50.0, 90.0), (50.0, 0.0)], "S235JR", 3.0, 4.0, 24.0, 1000.0,
+                        tool_map={})
         self.assertTrue(job.punch_code)
         self.assertTrue(job.die_code)
         self.assertIn(job.die_code, build_flat_dxf(job))
@@ -213,10 +215,12 @@ class TestEsaExport(unittest.TestCase):
     def test_steps_csv_and_big_list(self):
         job = self._job([(60.0, 90.0), (40.0, 90.0), (60.0, 0.0)])
         csv = build_steps_csv(job)
-        # baslik + 2 büküm + bos satir + Crowning + Cevirme yonu satiri
-        self.assertEqual(len(csv.strip().splitlines()), 6)
+        # baslik + 2 büküm + bos satir + Ponsan + Kalip + Crowning + Cevirme yonu
+        self.assertEqual(len(csv.strip().splitlines()), 8)
         self.assertIn("Bukum;Kanat", csv.splitlines()[0])
         self.assertIn("1;60.0;90.0;+0.00;", csv)
+        self.assertIn("Ponsan;P-1", csv)
+        self.assertIn("Kalip;EU-2067", csv)
         self.assertIn("Crowning (bomba);S640 kendi hesaplar", csv)
         self.assertIn("Cevirme yonu;S640 kendi hesaplar", csv)
 
@@ -245,6 +249,93 @@ class TestEsaExport(unittest.TestCase):
         pages = _pdf_pages(path)
         self.assertGreaterEqual(pages, 2)
         self.assertLessEqual(pages, 8)
+
+    def test_tool_map_file_and_fallback(self):
+        # Dosya yoksa, bozuksa veya sozluk degilse esleme bos sayilir.
+        self.assertEqual(load_tool_map(str(Path(self.tmp) / "yok.json")), {})
+        bozuk = Path(self.tmp) / "bozuk.json"
+        bozuk.write_text("{bozuk", encoding="utf-8")
+        self.assertEqual(load_tool_map(str(bozuk)), {})
+        liste = Path(self.tmp) / "liste.json"
+        liste.write_text("[1, 2]", encoding="utf-8")
+        self.assertEqual(load_tool_map(str(liste)), {})
+
+        tablo = Path(self.tmp) / "esleme.json"
+        tablo.write_text(
+            '{"PR-01": " P-100 ", "PR-D24": "K-24", "PR-02": 5,\n'
+            ' "": "bos", "PR-03": "", "PR-04": null}', encoding="utf-8")
+        eslesme = load_tool_map(str(tablo))
+        self.assertEqual(eslesme, {"PR-01": "P-100", "PR-D24": "K-24",
+                                   "PR-02": "5"})
+        self.assertEqual(map_tool_code("PR-01", eslesme), "P-100")
+        self.assertEqual(map_tool_code("PR-99", eslesme), "PR-99")
+        self.assertEqual(map_tool_code("", eslesme), "")
+
+    def test_build_job_reads_default_tool_map(self):
+        from unittest import mock
+        tablo = Path(self.tmp) / "varsayilan.json"
+        tablo.write_text('{"PR-01": "P-100"}', encoding="utf-8")
+        with mock.patch("katla.tool_map.TOOL_MAP_FILE", tablo):
+            job = build_job([(50.0, 90.0), (50.0, 0.0)], "S235JR", 3.0, 4.0,
+                            24.0, 1000.0, punch_code="PR-01", die_code="X-1")
+        self.assertEqual(job.machine_punch(), "P-100")
+        self.assertEqual(job.machine_die(), "X-1")
+
+    def _pdf_alanlari(self, job):
+        """Foy izgarasi ve buyuk liste basligindaki ponsan/kalip degerlerini alir."""
+        from unittest import mock
+        import katla.esa_export as esa
+
+        kv, baslik = [], []
+        asil_kv, asil_header = esa._kv_grid, esa._header
+
+        def kv_yakala(page, rows, *a, **kw):
+            kv.extend(rows)
+            return asil_kv(page, rows, *a, **kw)
+
+        def header_yakala(page, title, subtitle, *a, **kw):
+            baslik.append(subtitle)
+            return asil_header(page, title, subtitle, *a, **kw)
+
+        with mock.patch.object(esa, "_kv_grid", kv_yakala), \
+                mock.patch.object(esa, "_header", header_yakala):
+            export_job_pdf(job, str(Path(self.tmp) / "eslemeli-foy.pdf"))
+            export_steps_pdf(job, str(Path(self.tmp) / "eslemeli-liste.pdf"))
+        return kv, baslik
+
+    def test_tool_map_used_in_all_outputs(self):
+        job = self._job([(60.0, 90.0), (60.0, 0.0)], punch_code="PR-01",
+                        die_code="PR-D24",
+                        tool_map={"PR-01": "P-100", "PR-D24": "K-24"})
+        dxf = build_flat_dxf(job)
+        self.assertIn("Ponsan: P-100  Kalip: K-24", dxf)
+        self.assertNotIn("PR-01", dxf)
+        self.assertNotIn("PR-D24", dxf)
+
+        csv = build_steps_csv(job)
+        self.assertIn("Ponsan;P-100", csv)
+        self.assertIn("Kalip;K-24", csv)
+
+        kv, baslik = self._pdf_alanlari(job)
+        self.assertIn(("Ponsan", "P-100"), kv)
+        self.assertIn(("Kalıp", "K-24"), kv)
+        self.assertTrue(any("Ponsan P-100" in s and "Kalıp K-24" in s
+                            for s in baslik), baslik)
+
+    def test_tool_map_unmapped_code_kept(self):
+        # Eslemesi olmayan kalip kodu oldugu gibi yazilir.
+        job = self._job([(60.0, 90.0), (60.0, 0.0)], punch_code="PR-01",
+                        die_code="EU-9999", tool_map={"PR-01": "P-100"})
+        self.assertIn("Ponsan: P-100  Kalip: EU-9999", build_flat_dxf(job))
+        csv = build_steps_csv(job)
+        self.assertIn("Ponsan;P-100", csv)
+        self.assertIn("Kalip;EU-9999", csv)
+
+        kv, baslik = self._pdf_alanlari(job)
+        self.assertIn(("Ponsan", "P-100"), kv)
+        self.assertIn(("Kalıp", "EU-9999"), kv)
+        self.assertTrue(any("Ponsan P-100" in s and "Kalıp EU-9999" in s
+                            for s in baslik), baslik)
 
 
 if __name__ == "__main__":

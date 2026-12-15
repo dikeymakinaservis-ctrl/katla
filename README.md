@@ -47,6 +47,7 @@ tamamı çevrimdışı, tek bir Python projesi.
 - **Şablonlar ve toplu işleme**: hazır şablonlardan proje oluşturma, CSV ile toplu hesap
 - **Malzeme veritabanı**: nüans tablosu, fiyat karşılaştırma, yeni malzeme ekleme
 - **ESA S640 çıktısı**: kurulum föyü, büyük puntolu liste, adımlar CSV'si, düz açınım DXF'i ve `OKU-BENI.txt` içeren USB paketi (`ESA föy`)
+- **Takım kodu eşlemesi**: Katla kodları (ör. `PR-01`, `PR-D24`) tezgahtaki gerçek ponsan/kalıp numaralarına `~/.katla/tool-map.json` ile eşlenir; ESA föyü, büyük puntolu liste, adımlar CSV'si ve DXF bilgi bloğunda bu numaralar yazılır. Eşlemesi olmayan kod olduğu gibi kalır.
 - **Açı öğrenme**: ölçülen büküm açısına göre düzeltme kaydı (`Açı öğren`)
 - **DXF ve CNC aktarımı**: etkin parçanın düz açınımı DXF; büküm programı CNC (Trumpf, Bystronic, Amada, Fanuc, LVD, genel)
 - Koyu, yoğun "mühendislik" arayüzü; sekmeler `Ctrl+1` … `Ctrl+9`
@@ -83,6 +84,25 @@ Sürüm yalnız `katla/__init__.py` içindeki `__version__` satırından gelir.
 | Profil | Koni açınımı |
 |---|---|
 | ![Profil](docs/profil.png) | ![Koni](docs/koni.png) |
+
+## Takım kodu eşlemesi
+
+Katla takım kodlarını tezgahtaki gerçek kalıp/ponsan numaralarına eşlemek için
+`~/.katla/tool-map.json` dosyasını doldurun (`~` = kullanıcı klasörü,
+Windows'ta `C:\Users\<kullanıcı>`):
+
+```json
+{
+  "PR-01": "P-100",
+  "PR-D24": "K-24"
+}
+```
+
+Sol taraf Katla kodu, sağ taraf tezgahtaki numaradır. Dosya yoksa veya bozuksa
+çıktı üretilir ve kodlar olduğu gibi yazılır. Eşlemesi olmayan kod da olduğu
+gibi yazılır. Eşleme şuralarda kullanılır: ESA S640 föyü (Ponsan/Kalıp),
+büyük puntolu liste, adımlar CSV'si (`Ponsan;...`, `Kalip;...`) ve DXF bilgi
+bloğu.
 
 ## PDF iş emri
 
