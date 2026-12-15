@@ -40,7 +40,16 @@ tamamı çevrimdışı, tek bir Python projesi.
   imza alanları; etkin sekmeye göre büküm / profil / koni raporu
 - **mm ↔ inç** birim değiştirme (girdiler ve tüm sonuçlar dönüşür)
 - Projeyi **JSON** olarak kaydet/aç (`Ctrl+S`, `Ctrl+O`)
-- Koyu, yoğun "mühendislik" arayüzü; sekmeler `Ctrl+1/2/3`
+- **Çarpışma kontrolü**: ponsan, kalıp, tutucu ve makine çarpışma raporu
+- **Büküm sırası optimizasyonu**: skor, dayama hareketi, takım değişimi, süre
+- **Maliyet tahmini**: malzeme, makine, işçilik, kurulum, genel gider, kâr
+- **Simülasyon**: adım adım animasyon, kuvvet ve gerilim; duraklat/devam
+- **Şablonlar ve toplu işleme**: hazır şablonlardan proje oluşturma, CSV ile toplu hesap
+- **Malzeme veritabanı**: nüans tablosu, fiyat karşılaştırma, yeni malzeme ekleme
+- **ESA S640 çıktısı**: kurulum föyü, büyük puntolu liste, adımlar CSV'si, düz açınım DXF'i ve `OKU-BENI.txt` içeren USB paketi (`ESA föy`)
+- **Açı öğrenme**: ölçülen büküm açısına göre düzeltme kaydı (`Açı öğren`)
+- **DXF ve CNC aktarımı**: etkin parçanın düz açınımı DXF; büküm programı CNC (Trumpf, Bystronic, Amada, Fanuc, LVD, genel)
+- Koyu, yoğun "mühendislik" arayüzü; sekmeler `Ctrl+1` … `Ctrl+9`
 - Aynı hesap motoru **komut satırından** da kullanılabilir
 
 ## Kurulum ve çalıştırma
@@ -122,19 +131,25 @@ Tonaj            : 21,7 t/m
 
 ## Proje dosyası
 
-`Kaydet` ile yazılan JSON; malzeme, kalıp, kenarlar, koni ölçüleri ve birim
-bilgisini saklar — başka bir makinede `Aç` ile geri yüklenir.
+`Kaydet` ile yazılan JSON; birim, seçili sekme, büküm/profil/koni girdileri,
+seçili ponsan/kalıp/tutucular, çarpışma, optimizasyon, maliyet, simülasyon,
+şablon ve malzeme karşılaştırma girdilerini saklar — `Aç` ile geri yüklenir.
 
 ## Testler
 
 ```powershell
-python -m unittest tests.test_core -v          # saf matematik (14 test)
 $env:QT_QPA_PLATFORM="offscreen"
-python -m unittest tests.test_ui_smoke -v      # arayüz + PDF testleri (6 test)
+python -m unittest discover -s tests -p "test_*.py" -v   # 75 test
 ```
 
-Son çalıştırmada 20 testin tamamı geçti (bilinen referans: 3 mm S235, V=24 →
-~21,7 t/m).
+Testler: çekirdek matematik, profil/takım/makine veritabanı, DXF, ESA föy,
+dizgi kuralı, arayüz duman testi (9 sekme, PDF, ESA düğmesi).
+
+CI (`.github/workflows/kontrol.yml`) her push ve PR'da şunları çalıştırır:
+- `tools/gizli_tara.py`: izlenen dosyalarda ve commit geçmişinde gizli bilgi taraması
+- `tools/ci_check.py`: birim testleri, kısaltma kuralı kontrolü, CADCraft piksel kontrolü (kurulu değilse atlanır)
+
+`main` dalı korumalıdır: `kontrol` işi yeşil olmadan birleştirme yapılmaz.
 
 ## Dosya yapısı
 
@@ -143,22 +158,33 @@ katla-py/
 ├─ run.py                 # giriş: python run.py
 ├─ Katla.pyw              # konsolsuz başlatıcı (çift tıkla)
 ├─ requirements.txt
+├─ .github/workflows/kontrol.yml
 ├─ katla/
 │  ├─ core.py             # malzeme verisi, BA/BD/tonaj, profil, koni (saf fonksiyonlar)
 │  ├─ theme.py            # palet + QSS
 │  ├─ widgets.py          # kart, sayı alanı, sonuç kutusu, uyarı listesi
-│  ├─ preview.py          # QPainter çizimleri (kesit, 3B, profil, koni)
-│  ├─ report.py           # PDF iş emri (QPdfWriter)
-│  ├─ views.py            # Büküm / Profil / Koni sekmeleri
-│  ├─ main_window.py      # başlık, sekmeler, birim, kaydet/aç
+│  ├─ preview.py          # QPainter çizimleri (kesit, 3B, profil, koni, tezgah)
+│  ├─ report.py           # PDF iş emri ve serbest metin PDF (QPdfWriter)
+│  ├─ views.py            # 9 sekme: Büküm, Profil, Koni, Çarpışma, Optimizasyon,
+│  │                      #   Maliyet, Simülasyon, Şablonlar, Malzemeler
+│  ├─ main_window.py      # başlık, sekmeler, birim, kaydet/aç, PDF/ESA/DXF/CNC
+│  ├─ machine.py, tooling.py, custom_tool.py   # makine ve takım veritabanı
+│  ├─ material_db.py      # malzeme nüansları, fiyat, stok
+│  ├─ profiles.py, optimization... (optimizer.py, collision.py, backgauge_crowning.py)
+│  ├─ simulation.py, springback.py, cost_estimation.py
+│  ├─ esa_export.py       # ESA S640 föy + liste + CSV + DXF paketi, açı öğrenme
+│  ├─ dxf_export.py, unfolding.py              # DXF açınım ve DXF'ten büküm algılama
+│  ├─ cnc_export.py                            # CNC formatları
+│  ├─ jobs.py, bend_sequence.py, templates.py  # iş geçmişi, sıra, şablon/toplu iş
 │  ├─ cli.py              # komut satırı arayüzü
 │  └─ app.py              # QApplication + uygulama ikonu
 ├─ tools/
-│  └─ make_icon.py        # build/katla.ico + docs/ikon.png üretir
+│  ├─ make_icon.py        # build/katla.ico + docs/ikon.png üretir
+│  ├─ gizli_tara.py       # gizli bilgi taraması (dosya + commit geçmişi)
+│  ├─ ci_check.py, kural_kontrol.py, kontrol_dxf.py, cadcraft_check.py
 ├─ tests/
-│  ├─ test_core.py
-│  └─ test_ui_smoke.py
-└─ docs/                  # ekran görüntüleri, örnek PDF
+│  ├─ test_core.py, test_features.py, test_esa_export.py, test_ui_smoke.py, dxf_check.py
+└─ docs/                  # ekran görüntüleri, örnek PDF, analiz.md
 ```
 
 ## Notlar

@@ -246,3 +246,38 @@ Katla'da eksik olanlar:
 | 4 | ESA S640 föy + DXF + takım eşleme | Tezgaha aktarılabilir çıktı |
 | 5 | Çarpışma çizimi, operatör sırası, DXF/iş geçmişi arayüzü | Asıl ürün değeri |
 | 6 | Tam proje kaydı, birim yayma, hata yönetimi, testler | Günlük kullanım |
+
+---
+
+## 7. 2026-12-15 düzeltme turu
+
+Aşağıdaki maddeler bu turda kapatıldı (75 test geçiyor):
+
+- "V kalıbı öner" düğmesi: kaldırılan `die_combo` alanı silindi; düğme V değerini önerip yeniliyor.
+- PDF: 9 sekmenin tamamında `export_pdf` var. Çarpışma, Optimizasyon, Maliyet,
+  Simülasyon, Şablonlar ve Malzemeler için `report.export_text` eklendi.
+- Birim: `_set_unit` artık tüm sekmeleri çağırıyor. Çarpışma, Optimizasyon,
+  Maliyet ve Simülasyon için `set_unit` eklendi; hesaplar `_to_mm()` ile mm'ye çevriliyor.
+- Proje kaydı: `_state`/`_restore` tüm sekmeleri kapsar (takım kodları, çarpışma,
+  optimizasyon, maliyet, simülasyon, şablon seçimi, malzeme karşılaştırma).
+- Çarpışma/Optimizasyon/Maliyet `refresh()` artık hesabı yeniler; Maliyet'teki
+  çift tanım kaldırıldı.
+- "Yeni Proje Oluştur" parametre diyaloğu ile şablonu ilgili sekmeye uygular.
+  "Yeni Malzeme Ekle" diyaloğu malzemeyi kaydedip tabloyu tazeler.
+- Maliyet: genişlik, ponsan ve kalıp kodu `estimate_total_cost`'a geçiyor; sonuç
+  ham liste yerine okunur satırlar.
+- Simülasyon: kare kaydı dosya penceresi + bilgi/uyarı iletisi kullanır;
+  "Devam Et" düğmesi duraklatılan oynatmayı sürdürür.
+- Optimizasyon çıktısı dayama X değerinin ön değer olduğunu, R/Z ve yönü
+  ESA S640'ın kendi hesapladığını yazar.
+- Paket: `BendDirection` tek tanım (`unfolding`), `ToolStyle` tek kaynak
+  (`machine`), `__all__` tekrarları temizlendi.
+- DXF ve CNC modülleri başlık düğmeleriyle arayüze bağlandı.
+- `traceback.print_exc` ve `print` hata çıktıları kaldırıldı; kullanıcıya ileti gösterilir.
+- Toplu işlem ilerleme satırı her parça için bir kez yazılır.
+- README, bu belge ve `tools/version_info.txt` güncellendi.
+- Test: `test_tabs_switch` 9 sekmeyi gezer; PDF testi tüm sekmeleri sınar.
+
+Arayüzde hâlâ düğmesi olmayan modüller: `unfolding` (DXF'ten büküm algılama),
+`jobs` (iş geçmişi görüntüleme; toplu işlem içinde kullanılır), `bend_sequence`,
+`springback` (detaylı model), `custom_tool` (özel takım tasarımı).

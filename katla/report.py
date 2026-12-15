@@ -377,6 +377,26 @@ def _drawing_box(page: _Page, height: float = 300) -> QRectF:
     return rect
 
 
+def export_text(path: str, title: str, subtitle: str = "",
+                lines: list[str] | None = None,
+                rows: list[tuple[str, str]] | None = None) -> None:
+    """Serbest metin ve etiket/deger satirlarindan tek sayfalik PDF."""
+    page = _Page(path)
+    _header(page, title, subtitle)
+    if rows:
+        _kv_grid(page, rows, columns=2)
+    for line in lines or []:
+        if page.y > page.height - MARGIN - 110:
+            page.text(MARGIN, page.y, page.width - 2 * MARGIN,
+                      "... (devami baska sekmede)", size=8.5, color=MUTED)
+            break
+        page.text(MARGIN, page.y, page.width - 2 * MARGIN, line[:115], size=9.5)
+        page.y += 15
+    _notes(page, height=60)
+    _footer(page)
+    page.end()
+
+
 def export_bend(path: str, bend: SingleBend) -> None:
     page = _Page(path)
     _header(page, "Büküm iş emri",

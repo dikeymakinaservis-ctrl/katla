@@ -91,7 +91,7 @@ class ProjectTemplate:
         errors = []
         for param in self.parameters:
             if param.required and param.name not in values:
-                errors.add(f"Gerekli parametre eksik: {param.label}")
+                errors.append(f"Gerekli parametre eksik: {param.label}")
                 continue
             if param.name in values:
                 val = values[param.name]
@@ -99,13 +99,13 @@ class ProjectTemplate:
                     try:
                         num = float(val)
                         if param.min_val is not None and num < param.min_val:
-                            errors.add(f"{param.label}: minimum {param.min_val}")
+                            errors.append(f"{param.label}: minimum {param.min_val}")
                         if param.max_val is not None and num > param.max_val:
-                            errors.add(f"{param.label}: maksimum {param.max_val}")
+                            errors.append(f"{param.label}: maksimum {param.max_val}")
                     except ValueError:
-                        errors.add(f"{param.label}: sayisal deger bekleniyor")
+                        errors.append(f"{param.label}: sayisal deger bekleniyor")
                 elif param.type == "choice" and val not in param.choices:
-                    errors.add(f"{param.label}: gecersiz secim")
+                    errors.append(f"{param.label}: gecersiz secim")
         return errors
 
 
@@ -133,7 +133,7 @@ def create_standard_bend_template() -> ProjectTemplate:
             TemplateParameter("leg_b", "Kanat B (mm)", "float", 50.0, 5.0, 2000.0),
             TemplateParameter("length_m", "Bukum Boyu (m)", "float", 1.0, 0.01, 10.0),
             TemplateParameter("punch_code", "Ponson Kodu", "str", "PR-01"),
-            TemplateParameter("die_code", "Kalip Kodu", "str", "PR-D24"),
+            TemplateParameter("die_code", "Kalip Kodu", "str", "PR-D25"),
         ],
         defaults={
             "job_type": "single_bend",
@@ -244,7 +244,7 @@ def create_batch_template() -> ProjectTemplate:
                               "50,50;60,40;80,80",
                               description="Noktali virgul ile ayrilmis kanat ciftleri"),
             TemplateParameter("punch_code", "Ponson Kodu", "str", "PR-01"),
-            TemplateParameter("die_code", "Kalip Kodu", "str", "PR-D24"),
+            TemplateParameter("die_code", "Kalip Kodu", "str", "PR-D25"),
         ],
         defaults={
             "job_type": "batch",
@@ -455,9 +455,6 @@ class BatchProcessor:
 
         total = len(batch.items)
         for i, item in enumerate(batch.items):
-            if progress_callback:
-                progress_callback(i, total, item.name)
-
             item.status = "processing"
             try:
                 # Sablonu ornekle

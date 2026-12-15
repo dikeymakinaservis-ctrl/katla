@@ -122,6 +122,20 @@ class MainWindow(QMainWindow):
         pdf_btn.clicked.connect(self.export_pdf)
         header.addWidget(pdf_btn)
 
+        dxf_btn = QPushButton("DXF")
+        dxf_btn.setObjectName("ghost")
+        dxf_btn.setToolTip("Etkin parçanın düz açınımını DXF olarak yazar")
+        dxf_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        dxf_btn.clicked.connect(self.export_dxf)
+        header.addWidget(dxf_btn)
+
+        cnc_btn = QPushButton("CNC")
+        cnc_btn.setObjectName("ghost")
+        cnc_btn.setToolTip("Etkin parçanın büküm sırasını CNC programı olarak yazar")
+        cnc_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        cnc_btn.clicked.connect(self.export_cnc)
+        header.addWidget(cnc_btn)
+
         esa_btn = QPushButton("ESA föy")
         esa_btn.setObjectName("ghost")
         esa_btn.setToolTip("ESA S640 kurulum föyü (PDF) ve düz açınım (DXF) yazar")
@@ -204,9 +218,9 @@ class MainWindow(QMainWindow):
         if unit == self._unit:
             return
         self._unit = unit
-        self.bend_tab.set_unit(unit)
-        self.profile_tab.set_unit(unit)
-        self.cone_tab.set_unit(unit)
+        for tab in self._tabs:
+            if hasattr(tab, "set_unit"):
+                tab.set_unit(unit)
         self._apply_unit_styles()
 
     def _apply_unit_styles(self) -> None:
@@ -229,6 +243,8 @@ class MainWindow(QMainWindow):
         bend = self.bend_tab
         prof = self.profile_tab
         cone = self.cone_tab
+        cost = self.cost_tab
+        sim = self.simulation_tab
         return {
             "app": APP_NAME,
             "version": APP_VERSION,
@@ -243,6 +259,7 @@ class MainWindow(QMainWindow):
                 "leg_a": bend.leg_a.value(),
                 "leg_b": bend.leg_b.value(),
                 "length_m": bend.bend_len.value(),
+                "tools": bend.tool_state(),
             },
             "profile": {
                 "material": prof.mat.current_text(),
@@ -262,9 +279,70 @@ class MainWindow(QMainWindow):
                 "pieces": int(cone.pieces.value()),
                 "ref": cone.ref.current_text(),
             },
+            "collision": self._tab_state(self.collision_tab),
+            "optimizer": {**self._tab_state(self.optimizer_tab),
+                          "goal": self.optimizer_tab.goal.current_text()},
+            "cost": {
+                "material": cost.mat.current_text(),
+                "thickness": cost.thickness.value(),
+                "width": cost.width.value(),
+                "length": cost.length.value(),
+                "machine": cost.machine.current_text(),
+                "punch": cost.punch.current_text(),
+                "die": cost.die.current_text(),
+                "bend_count": cost.bend_count.value(),
+                "setup_time": cost.setup_time.value(),
+                "overhead": cost.overhead.value(),
+                "margin": cost.margin.value(),
+                "scrap": cost.scrap.value(),
+            },
+            "simulation": {
+                "material": sim.mat.current_text(),
+                "thickness": sim.thickness.value(),
+                "v_die": sim.v_die.value(),
+                "radius": sim.radius.value(),
+                "angle": sim.angle.value(),
+                "leg_a": sim.leg_a.value(),
+                "leg_b": sim.leg_b.value(),
+                "length_m": sim.length_m.value(),
+                "punch": sim.punch.current_text(),
+                "die": sim.die.current_text(),
+                "machine": sim.machine.current_text(),
+                "fps": sim.fps.value(),
+                "speed": sim.speed.value(),
+            },
+            "templates": {"template": self.templates_tab.secili_sablon()},
+            "materials": {
+                "thickness": self.material_tab.comp_thickness.value(),
+                "width": self.material_tab.comp_width.value(),
+                "length": self.material_tab.comp_length.value(),
+            },
         }
 
+    @staticmethod
+    def _tab_state(tab) -> dict:
+        """Profil tabanli sekmenin (carpisma/optimizasyon) alanlarini toplar."""
+        veri = {
+            "material": tab.mat.current_text(),
+            "thickness": tab.thickness.value(),
+            "v_die": tab.v_die.value(),
+            "radius": tab.radius.value(),
+            "punch": tab.punch.current_text(),
+            "die": tab.die.current_text(),
+            "machine": tab.machine.current_text(),
+            "profile_type": tab.profile_type.current_text(),
+            "params": {ad: alan.value() for ad, alan in tab.param_fields.items()},
+        }
+        if hasattr(tab, "upper_holder"):
+            veri["upper_holder"] = tab.upper_holder.current_text()
+            veri["lower_holder"] = tab.lower_holder.current_text()
+        return veri
+
     def _restore(self, data: dict) -> None:
+        unit = data.get("unit")
+        if unit in ("mm", "inç"):
+            self._set_unit(unit)
+
         bend = self.bend_tab
         b = data.get("bend", {})
         if b.get("material") in MATERIALS:
@@ -275,6 +353,7 @@ class MainWindow(QMainWindow):
                            ("length_m", bend.bend_len)):
             if isinstance(b.get(key), (int, float)):
                 field.set_value(float(b[key]))
+        bend.set_tool_codes(b.get("tools") or {})
 
         prof = self.profile_tab
         p = data.get("profile", {})
@@ -304,17 +383,166 @@ class MainWindow(QMainWindow):
         if c.get("ref"):
             cone.ref.set_current_text(c["ref"])
 
-        unit = data.get("unit")
-        if unit in ("mm", "inç"):
-            self._unit = unit
-            self._apply_unit_styles()
+        for anahtar, tab in (("collision", self.collision_tab),
+                             ("optimizer", self.optimizer_tab)):
+            veri = data.get(anahtar) or {}
+            if not veri:
+                continue
+            if veri.get("material") in MATERIALS:
+                tab.mat.set_current_text(veri["material"])
+            for alan_adi, field in (("thickness", tab.thickness), ("v_die", tab.v_die),
+                                    ("radius", tab.radius)):
+                if isinstance(veri.get(alan_adi), (int, float)):
+                    field.set_value(float(veri[alan_adi]))
+            combolar = [("punch", tab.punch), ("die", tab.die), ("machine", tab.machine)]
+            if hasattr(tab, "upper_holder"):
+                combolar += [("upper_holder", tab.upper_holder),
+                             ("lower_holder", tab.lower_holder)]
+            for alan_adi, combo in combolar:
+                if veri.get(alan_adi) is not None:
+                    combo.set_current_text(str(veri[alan_adi]))
+            if veri.get("profile_type"):
+                tab.profile_type.set_current_text(veri["profile_type"])
+                tab._update_param_fields()
+            for ad, deger in (veri.get("params") or {}).items():
+                if ad in tab.param_fields and isinstance(deger, (int, float)):
+                    tab.param_fields[ad].set_value(float(deger))
+            if anahtar == "optimizer" and veri.get("goal"):
+                tab.goal.set_current_text(veri["goal"])
 
-        self.bend_tab.refresh()
-        self.profile_tab.refresh()
-        self.cone_tab.refresh()
+        cost = self.cost_tab
+        k = data.get("cost") or {}
+        if k:
+            if k.get("material") in MATERIALS:
+                cost.mat.set_current_text(k["material"])
+            for alan_adi, field in (("thickness", cost.thickness),
+                                    ("width", cost.width), ("length", cost.length),
+                                    ("bend_count", cost.bend_count),
+                                    ("setup_time", cost.setup_time),
+                                    ("overhead", cost.overhead),
+                                    ("margin", cost.margin), ("scrap", cost.scrap)):
+                if isinstance(k.get(alan_adi), (int, float)):
+                    field.set_value(float(k[alan_adi]))
+            for alan_adi, combo in (("machine", cost.machine),
+                                    ("punch", cost.punch), ("die", cost.die)):
+                if k.get(alan_adi) is not None:
+                    combo.set_current_text(str(k[alan_adi]))
+
+        sim = self.simulation_tab
+        s = data.get("simulation") or {}
+        if s:
+            if s.get("material") in MATERIALS:
+                sim.mat.set_current_text(s["material"])
+            for alan_adi, field in (("thickness", sim.thickness), ("v_die", sim.v_die),
+                                    ("radius", sim.radius), ("angle", sim.angle),
+                                    ("leg_a", sim.leg_a), ("leg_b", sim.leg_b),
+                                    ("length_m", sim.length_m), ("fps", sim.fps),
+                                    ("speed", sim.speed)):
+                if isinstance(s.get(alan_adi), (int, float)):
+                    field.set_value(float(s[alan_adi]))
+            for alan_adi, combo in (("punch", sim.punch), ("die", sim.die),
+                                    ("machine", sim.machine)):
+                if s.get(alan_adi) is not None:
+                    combo.set_current_text(str(s[alan_adi]))
+
+        t_data = data.get("templates") or {}
+        if t_data.get("template"):
+            self.templates_tab.sablon_sec(t_data["template"])
+
+        m_data = data.get("materials") or {}
+        for alan_adi, field in (("thickness", self.material_tab.comp_thickness),
+                                ("width", self.material_tab.comp_width),
+                                ("length", self.material_tab.comp_length)):
+            if isinstance(m_data.get(alan_adi), (int, float)):
+                field.set_value(float(m_data[alan_adi]))
+
+        for tab in self._tabs:
+            if hasattr(tab, "refresh"):
+                tab.refresh()
         tab = data.get("tab")
         if isinstance(tab, int) and 0 <= tab < len(self._tabs):
             self._select_tab(tab)
+
+    # ------------------------------------------------------------------
+    def _etkin_parca(self):
+        """DXF/CNC icin etkin sekmenin kenarlarini (mm) dondurur."""
+        from .core import ProfileSegment
+        if self.stack.currentIndex() == 1:
+            prof = self.profile_tab
+            m = prof._to_mm()
+            return (prof.segments(), prof.mat.current_text(),
+                    max(0.01, prof.thickness.value() * m),
+                    max(0.0, prof.radius.value() * m),
+                    max(0.0, prof.v_die.value() * m))
+        bend = self.bend_tab
+        m = bend._to_mm()
+        segs = [ProfileSegment(max(0.0, bend.leg_a.value() * m), bend.angle.value()),
+                ProfileSegment(max(0.0, bend.leg_b.value() * m), 0.0)]
+        return (segs, bend.mat.current_text(),
+                max(0.01, bend.thickness.value() * m),
+                max(0.0, bend.radius.value() * m),
+                max(0.0, bend.v_die.value() * m))
+
+    @staticmethod
+    def _profil_hesabi(segs, mat_adi: str, thickness: float, radius: float, v_die: float):
+        """Kenar listesinden ProfileCalculation kurar (core hesabiyla)."""
+        from .core import bend_deduction, compute_profile, k_factor, material
+        from .profiles import ProfileCalculation
+        res = compute_profile(segs, mat_adi, thickness, radius, v_die)
+        k = k_factor(radius, thickness, material(mat_adi))
+        return ProfileCalculation(
+            template_key="custom",
+            params={"thickness": thickness, "radius": radius,
+                    "v_die": v_die, "material_name": mat_adi},
+            segments=segs, flat_length=res.flat, bend_count=res.bends,
+            total_deduction=sum(res.deductions), deductions=res.deductions,
+            k_factor_used=k, warnings=res.warnings)
+
+    def export_dxf(self) -> None:
+        """Etkin parcayi duz acinim DXF olarak yazar."""
+        from .dxf_export import export_flat_pattern_dxf, save_dxf_file
+        path, _filter = QFileDialog.getSaveFileName(
+            self, "DXF olarak kaydet", str(Path.home() / "katla-acinim.dxf"),
+            "DXF (*.dxf)")
+        if not path:
+            return
+        try:
+            segs, mat, t, r, v = self._etkin_parca()
+            calc = self._profil_hesabi(segs, mat, t, r, v)
+            icerik = export_flat_pattern_dxf(calc, mat, t, r, v)
+            if not save_dxf_file(icerik, path):
+                raise OSError("Dosya yazılamadı: " + path)
+        except Exception as exc:  # noqa: BLE001 - kullaniciya goster
+            QMessageBox.warning(self, "DXF yazılamadı", str(exc))
+            return
+        self.hint_label.setText(f"DXF: {Path(path).name}")
+
+    def export_cnc(self) -> None:
+        """Etkin parcayi secilen bicimde CNC programi olarak yazar."""
+        from .cnc_export import CNCFormat, export_cnc
+        from .optimizer import optimize_bend_sequence
+        formatlar = [f.value for f in CNCFormat]
+        secim, ok = QInputDialog.getItem(self, "CNC aktar", "Biçim:", formatlar, 0, False)
+        if not ok:
+            return
+        path, _filter = QFileDialog.getSaveFileName(
+            self, "CNC programını kaydet", str(Path.home() / "katla-program.txt"),
+            "CNC (*.txt *.cnc *.nc);;Tüm dosyalar (*.*)")
+        if not path:
+            return
+        try:
+            segs, mat, t, r, v = self._etkin_parca()
+            calc = self._profil_hesabi(segs, mat, t, r, v)
+            punch, die = self.bend_tab.selected_tool_codes()
+            adet = max(1, len(calc.segments))
+            seq = optimize_bend_sequence(calc, [punch] * adet, [die] * adet)
+            program = export_cnc(seq.steps, calc, CNCFormat(secim), punch, die)
+            if not program.save(path):
+                raise OSError("Dosya yazılamadı: " + path)
+        except Exception as exc:  # noqa: BLE001 - kullaniciya goster
+            QMessageBox.warning(self, "CNC yazılamadı", str(exc))
+            return
+        self.hint_label.setText(f"CNC: {Path(path).name}")
 
     # ------------------------------------------------------------------
     def export_pdf(self) -> None:
