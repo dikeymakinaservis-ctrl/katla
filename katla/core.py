@@ -7,6 +7,7 @@ milimetre, MPa, derece ve kN'dir.
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 # ---------------------------------------------------------------------------
@@ -16,8 +17,9 @@ from dataclasses import dataclass, field
 # Standart V kalip genislikleri (mm)
 STANDARD_V = [4, 6, 8, 10, 12, 16, 20, 25, 32, 40, 50, 63, 80, 100, 125, 160]
 
+# Varsayilan malzemeler (Malzeme veritabani bos/bozuk oldugunda yedek).
 # (sigma_b MPa, sigma_y MPa, E GPa, K ofset, yogunluk kg/dm3)
-MATERIALS: dict[str, dict] = {
+_BASE_MATERIALS: dict[str, dict] = {
     "S235 Yumusak Celik": dict(sigma_b=400, sigma_y=235, e_mod=210, k_offset=0.00, density=7.85),
     "S355 Yapi Celigi": dict(sigma_b=470, sigma_y=355, e_mod=210, k_offset=0.00, density=7.85),
     "Galvanizli Celik": dict(sigma_b=420, sigma_y=280, e_mod=210, k_offset=0.00, density=7.85),
@@ -30,6 +32,109 @@ MATERIALS: dict[str, dict] = {
     "Hardox 450": dict(sigma_b=1400, sigma_y=1200, e_mod=210, k_offset=0.03, density=7.85),
 }
 
+# Arayuzde kullanilan malzeme adi <-> Malzeme veritabani kodu.
+_BASE_TO_DB_CODE: dict[str, str] = {
+    "S235 Yumusak Celik": "S235JR",
+    "S355 Yapi Celigi": "S355J2",
+    "Paslanmaz 304": "1.4301",
+    "Paslanmaz 316": "1.4401",
+    "Aluminyum 5754": "5754",
+    "Aluminyum 6061": "6061",
+    "Bakir": "CU-ETP",
+    "Hardox 450": "HARDOX450",
+}
+_DB_CODE_TO_BASE: dict[str, str] = {v: k for k, v in _BASE_TO_DB_CODE.items()}
+
+
+def _grade_to_props(grade, base: dict | None) -> dict:
+    """Veritabani nuansini hesap motorunun malzeme sozlugune cevirir."""
+    base = base or {}
+    sigma_b = grade.tensile_strength or base.get("sigma_b", 400)
+    sigma_y = grade.yield_strength or base.get("sigma_y", 235)
+    e_mod = grade.elastic_modulus or base.get("e_mod", 210)
+    k_offset = grade.k_offset
+    yogunluk = grade.density or (base.get("density", 7.85) * 1000.0)
+    return dict(sigma_b=float(sigma_b), sigma_y=float(sigma_y),
+                e_mod=float(e_mod), k_offset=float(k_offset),
+                density=float(yogunluk) / 1000.0)
+
+
+def _build_materials() -> dict[str, dict]:
+    """Malzeme listesini Malzeme veritabanindan turetir.
+
+    Duzenlenen nuansin degerleri hesaplara gecer; eklenen nuans koduyla
+    listelenir; silinen nuans listeden cikar.
+    """
+    try:
+        from .material_db import get_material_database
+        db = get_material_database()
+        grades = db.grades
+    except Exception:
+        grades = {}
+
+    sonuc: dict[str, dict] = {}
+    for ad, temel in _BASE_MATERIALS.items():
+        kod = _BASE_TO_DB_CODE.get(ad)
+        if kod is None:
+            sonuc[ad] = dict(temel)
+            continue
+        grade = grades.get(kod)
+        if grade is None:
+            continue
+        sonuc[ad] = _grade_to_props(grade, temel)
+
+    for kod, grade in grades.items():
+        if kod in _DB_CODE_TO_BASE or kod in sonuc:
+            continue
+        sonuc[kod] = _grade_to_props(grade, None)
+    return sonuc
+
+
+class _MaterialLibrary(Mapping):
+    """Malzeme veritabanini salt okunur bir eslestirme olarak sunar."""
+
+    def __getitem__(self, key: str) -> dict:
+        return _build_materials()[key]
+
+    def __iter__(self):
+        return iter(_build_materials())
+
+    def __len__(self) -> int:
+        return len(_build_materials())
+
+    def get(self, key: str, default=None):
+        return _build_materials().get(key, default)
+
+    def items(self):
+        return _build_materials().items()
+
+    def keys(self):
+        return _build_materials().keys()
+
+    def values(self):
+        return _build_materials().values()
+
+
+MATERIALS: Mapping = _MaterialLibrary()
+
+
+def material_names() -> list[str]:
+    """Tum sekmelerde kullanilacak guncel malzeme adlari."""
+    return list(_build_materials().keys())
+
+
+def material_code(name: str) -> str | None:
+    """Malzeme adinin veritabani kodunu dondurur (fiyat/ozellik icin)."""
+    if name in _BASE_TO_DB_CODE:
+        return _BASE_TO_DB_CODE[name]
+    try:
+        from .material_db import get_material_database
+        if name in get_material_database().grades:
+            return name
+    except Exception:
+        pass
+    return None
+
 # R/t oranina gore K faktoru (hava buku, yumusak celik referansi)
 _K_TABLE = [
     (0.25, 0.33), (0.50, 0.34), (1.00, 0.38), (1.50, 0.40),
@@ -38,7 +143,12 @@ _K_TABLE = [
 
 
 def material(name: str) -> dict:
-    return MATERIALS.get(name, MATERIALS["S235 Yumusak Celik"])
+    data = _build_materials()
+    if name in data:
+        return data[name]
+    if name in _DB_CODE_TO_BASE and _DB_CODE_TO_BASE[name] in data:
+        return data[_DB_CODE_TO_BASE[name]]
+    return data.get("S235 Yumusak Celik") or next(iter(data.values()))
 
 
 def k_factor(radius: float, thickness: float, mat: dict | None = None) -> float:

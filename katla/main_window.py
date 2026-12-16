@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import __version__, theme
-from .core import MATERIALS
+from .core import material_names
 from .views import BendTab, ConeTab, ProfileTab, CollisionTab, OptimizerTab, CostTab, SimulationTab, TemplatesTab, MaterialTab
 from .widgets import ElidedLabel
 
@@ -65,6 +65,7 @@ class MainWindow(QMainWindow):
                       self.simulation_tab, self.templates_tab, self.material_tab]
         for tab in self._tabs:
             self.stack.addWidget(tab)
+        self.material_tab.materials_changed.connect(self._refresh_materials)
         outer.addWidget(self.stack, 1)
 
         outer.addLayout(self._build_footer())
@@ -218,6 +219,18 @@ class MainWindow(QMainWindow):
         for i, btn in enumerate(self.tab_buttons):
             btn.setStyleSheet(theme.tab_button_style(i == index))
 
+    def _refresh_materials(self) -> None:
+        """Malzeme listesi ve hesaplari tum sekmelerde tazeler."""
+        adlar = material_names()
+        for tab in self._tabs:
+            mat = getattr(tab, "mat", None)
+            if mat is not None and hasattr(mat, "set_items"):
+                mat.set_items(adlar)
+            if hasattr(tab, "refresh"):
+                tab.refresh()
+            elif hasattr(tab, "_refresh_idle"):
+                tab._refresh_idle()
+
     def _set_unit(self, unit: str) -> None:
         if unit == self._unit:
             return
@@ -354,9 +367,10 @@ class MainWindow(QMainWindow):
         if unit in ("mm", "inç"):
             self._set_unit(unit)
 
+        malzemeler = material_names()
         bend = self.bend_tab
         b = data.get("bend", {})
-        if b.get("material") in MATERIALS:
+        if b.get("material") in malzemeler:
             bend.mat.set_current_text(b["material"])
         for key, field in (("thickness", bend.thickness), ("v_die", bend.v_die),
                            ("radius", bend.radius), ("angle", bend.angle),
@@ -368,7 +382,7 @@ class MainWindow(QMainWindow):
 
         prof = self.profile_tab
         p = data.get("profile", {})
-        if p.get("material") in MATERIALS:
+        if p.get("material") in malzemeler:
             prof.mat.set_current_text(p["material"])
         for key, field in (("thickness", prof.thickness), ("v_die", prof.v_die),
                            ("radius", prof.radius)):
@@ -400,7 +414,7 @@ class MainWindow(QMainWindow):
             veri = data.get(anahtar) or {}
             if not veri:
                 continue
-            if veri.get("material") in MATERIALS:
+            if veri.get("material") in malzemeler:
                 tab.mat.set_current_text(veri["material"])
             for alan_adi, field in (("thickness", tab.thickness), ("v_die", tab.v_die),
                                     ("radius", tab.radius)):
@@ -425,7 +439,7 @@ class MainWindow(QMainWindow):
         cost = self.cost_tab
         k = data.get("cost") or {}
         if k:
-            if k.get("material") in MATERIALS:
+            if k.get("material") in malzemeler:
                 cost.mat.set_current_text(k["material"])
             for alan_adi, field in (("thickness", cost.thickness),
                                     ("width", cost.width), ("length", cost.length),
@@ -443,7 +457,7 @@ class MainWindow(QMainWindow):
         sim = self.simulation_tab
         s = data.get("simulation") or {}
         if s:
-            if s.get("material") in MATERIALS:
+            if s.get("material") in malzemeler:
                 sim.mat.set_current_text(s["material"])
             for alan_adi, field in (("thickness", sim.thickness), ("v_die", sim.v_die),
                                     ("radius", sim.radius), ("angle", sim.angle),

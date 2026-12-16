@@ -11,7 +11,7 @@ from .core import (
     bend_allowance, bend_deduction, k_factor,
     tonnage_per_meter, kn_to_ton,
     min_flange, min_inside_radius, recommend_die,
-    material, fmt, fmt_signed,
+    material, material_names, material_code, fmt, fmt_signed,
 )
 
 # Makine veritabani
@@ -175,7 +175,7 @@ __all__ = [
     "bend_allowance", "bend_deduction", "k_factor",
     "tonnage_per_meter", "kn_to_ton",
     "min_flange", "min_inside_radius", "recommend_die",
-    "material", "fmt", "fmt_signed",
+    "material", "material_names", "material_code", "fmt", "fmt_signed",
     # Machine
     "Machine", "MachineType", "ToolStyle",
     "FrameSpec", "RamSpec", "ClampSpec", "HolderSpec",

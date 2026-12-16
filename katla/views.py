@@ -17,8 +17,8 @@ from PySide6.QtWidgets import (
 
 from . import theme
 from .core import (
-    MATERIALS, ProfileSegment, SingleBend, compute_cone, compute_profile, fmt,
-    material, min_flange, min_inside_radius, recommend_die, springback,
+    ProfileSegment, SingleBend, compute_cone, compute_profile, fmt,
+    material, material_names, min_flange, min_inside_radius, recommend_die, springback,
 )
 from .machine import Machine, get_machine, list_machines
 from .tooling import Tool, ToolType, ToolStyle, get_tool, get_tools_by_type, get_punches, get_dies, get_holders
@@ -325,7 +325,7 @@ class BendTab(QWidget):
         card, _outer, body = _card_with_title(
             "Girdiler", "Malzeme, kalıp ve ölçüleri girin; sonuçlar anında güncellenir.")
 
-        self.mat = ComboField("Malzeme", list(MATERIALS.keys()))
+        self.mat = ComboField("Malzeme", material_names())
         body.addWidget(self.mat)
 
         # ----- Takim secimi - Ayrı dialoglar ile -----
@@ -761,7 +761,7 @@ class ProfileTab(QWidget):
 
         setup_card, _o, setup_body = _card_with_title(
             "Malzeme ve kalıp", "Tüm kenarlar için ortak değerler.")
-        self.mat = ComboField("Malzeme", list(MATERIALS.keys()))
+        self.mat = ComboField("Malzeme", material_names())
         setup_body.addWidget(self.mat)
         self.thickness = Field("Kalınlık (t)", "mm", 2.0, 2)
         self.v_die = Field("V kalıp", "mm", 16.0, 1)
@@ -1139,7 +1139,7 @@ class CollisionTab(QWidget):
         card, _o, body = _card_with_title(
             "Çarpışma Kontrolü", "Ponson, kalıp, tutucu ve makine çarpışmalarını kontrol edin.")
 
-        self.mat = ComboField("Malzeme", list(MATERIALS.keys()))
+        self.mat = ComboField("Malzeme", material_names())
         body.addWidget(self.mat)
 
         self.thickness = Field("Kalınlık (t)", "mm", 3.0, 2)
@@ -1413,7 +1413,7 @@ class OptimizerTab(QWidget):
         card, _o, body = _card_with_title(
             "Optimizasyon Ayarları", "Büküm sırasını optimize edin: çarpışma, backgauge, takım değişimi.")
 
-        self.mat = ComboField("Malzeme", list(MATERIALS.keys()))
+        self.mat = ComboField("Malzeme", material_names())
         body.addWidget(self.mat)
 
         self.thickness = Field("Kalınlık (t)", "mm", 3.0, 2)
@@ -1611,7 +1611,7 @@ class CostTab(QWidget):
         card, _o, body = _card_with_title(
             "Maliyet Girdileri", "Malzeme, makine, işçilik ve overhead parametreleri.")
 
-        self.mat = ComboField("Malzeme", list(MATERIALS.keys()))
+        self.mat = ComboField("Malzeme", material_names())
         body.addWidget(self.mat)
 
         self.thickness = Field("Kalınlık (mm)", "mm", 3.0, 2)
@@ -1862,7 +1862,7 @@ class SimulationTab(QWidget):
         card, _o, body = _card_with_title(
             "Simülasyon Ayarları", "Büküm animasyonu ve kraf dağılımı.")
 
-        self.mat = ComboField("Malzeme", list(MATERIALS.keys()))
+        self.mat = ComboField("Malzeme", material_names())
         body.addWidget(self.mat)
 
         self.thickness = Field("Kalınlık (mm)", "mm", 3.0, 2)
@@ -2279,7 +2279,8 @@ class TemplatesTab(QWidget):
         alanlar = {}
         for param in tmpl.parameters:
             if param.type == "choice":
-                w = ComboField(param.label, param.choices)
+                secenekler = material_names() if param.name == "material" else param.choices
+                w = ComboField(param.label, secenekler)
                 w.set_current_text(str(param.default))
             elif param.type == "bool":
                 w = ComboField(param.label, ["Hayır", "Evet"])
@@ -2344,7 +2345,7 @@ class TemplatesTab(QWidget):
 
         if tmpl.category == TemplateCategory.SINGLE_BEND and hasattr(pencere, "bend_tab"):
             tab = pencere.bend_tab
-            if degerler.get("material") in MATERIALS:
+            if degerler.get("material") in material_names():
                 tab.mat.set_current_text(degerler["material"])
             for anahtar, alan in (("thickness", tab.thickness), ("v_die", tab.v_die),
                                   ("radius", tab.radius)):
@@ -2366,7 +2367,7 @@ class TemplatesTab(QWidget):
             return "Büküm sekmesine yazıldı"
         if tmpl.category == TemplateCategory.PROFILE and hasattr(pencere, "profile_tab"):
             tab = pencere.profile_tab
-            if degerler.get("material") in MATERIALS:
+            if degerler.get("material") in material_names():
                 tab.mat.set_current_text(degerler["material"])
             for anahtar, alan in (("thickness", tab.thickness), ("v_die", tab.v_die),
                                   ("radius", tab.radius)):
@@ -2477,6 +2478,8 @@ class TemplatesTab(QWidget):
 # ===========================================================================
 
 class MaterialTab(QWidget):
+    materials_changed = Signal()
+
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self._unit = "mm"
@@ -2734,7 +2737,9 @@ class MaterialTab(QWidget):
 
     def add_material(self) -> None:
         """Yeni malzeme nuansini kaydeder ve tabloyu tazeler."""
-        from .material_db import MaterialCategory, MaterialGrade, get_material_database
+        from .material_db import (
+            MaterialCategory, MaterialGrade, default_k_offset, get_material_database,
+        )
         db = get_material_database()
         veri = self._grade_form("Yeni malzeme ekle", "Ekle")
         if veri is None:
@@ -2747,11 +2752,14 @@ class MaterialTab(QWidget):
         if db.get_grade(k) is not None:
             QMessageBox.warning(self, "Yeni malzeme", f"'{k}' kodu zaten var.")
             return
+        kategori = MaterialCategory(veri["category"])
         db.add_grade(MaterialGrade(
-            code=k, name=a, category=MaterialCategory(veri["category"]),
+            code=k, name=a, category=kategori,
             tensile_strength=veri["tensile"], yield_strength=veri["yield"],
-            elastic_modulus=veri["elastic"], density=veri["density"]))
+            elastic_modulus=veri["elastic"], k_offset=default_k_offset(kategori),
+            density=veri["density"]))
         self._populate_material_table()
+        self.materials_changed.emit()
         self.compare_text.setPlainText(f"Malzeme eklendi: {k} — {a}")
 
     def edit_material(self) -> None:
@@ -2775,6 +2783,7 @@ class MaterialTab(QWidget):
             standards=list(eski.standards), equivalents=list(eski.equivalents),
             density=veri["density"], tensile_strength=veri["tensile"],
             yield_strength=veri["yield"], elastic_modulus=veri["elastic"],
+            k_offset=eski.k_offset,
             elongation=eski.elongation, hardness_brinell=eski.hardness_brinell,
             thermal_conductivity=eski.thermal_conductivity,
             thermal_expansion=eski.thermal_expansion,
@@ -2782,6 +2791,7 @@ class MaterialTab(QWidget):
         )
         db.update_grade(code, yeni)
         self._populate_material_table()
+        self.materials_changed.emit()
         self.compare_text.setPlainText(f"Malzeme güncellendi: {code} — {ad}")
 
     def delete_material(self) -> None:
@@ -2802,6 +2812,7 @@ class MaterialTab(QWidget):
             QMessageBox.warning(self, "Malzeme", f"'{code}' bulunamadı.")
             return
         self._populate_material_table()
+        self.materials_changed.emit()
         self.compare_text.setPlainText(f"Malzeme silindi: {code}")
 
     def edit_price(self) -> None:
@@ -2823,6 +2834,7 @@ class MaterialTab(QWidget):
             return
         db.set_material_price(code, fiyat)
         self._populate_material_table()
+        self.materials_changed.emit()
         self.compare_text.setPlainText(
             f"Fiyat güncellendi: {code} — {fiyat:,.2f} TL/kg")
 

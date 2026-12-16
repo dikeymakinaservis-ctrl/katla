@@ -11,7 +11,7 @@ from functools import lru_cache
 import math
 from io import StringIO
 
-from .core import MATERIALS
+from .core import material_names
 from .profiles import ProfileCalculation
 
 
@@ -481,7 +481,7 @@ def export_flat_pattern_dxf(profile_calc: ProfileCalculation,
     # Sinir: kisalmayan satirlar + bilinen malzeme adlari. Standart malzeme adi
     # kesilmez; baska uzun metinler (baslik) siniri asmaz.
     sinir = max(text_width(s, label_h) for s in
-                info_lines + [f"Malzeme: {ad}" for ad in MATERIALS])
+                info_lines + [f"Malzeme: {ad}" for ad in material_names()])
     malzeme = f"Malzeme: {material_name or 'Bilinmiyor'}"
     info_lines = [kisalt(title, label_h, sinir),
                   kisalt(malzeme, label_h, sinir),

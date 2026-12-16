@@ -42,10 +42,10 @@ tamamı çevrimdışı, tek bir Python projesi.
 - Projeyi **JSON** olarak kaydet/aç (`Ctrl+S`, `Ctrl+O`)
 - **Çarpışma kontrolü**: ponsan, kalıp, tutucu ve makine çarpışma raporu ve kesit çizimi
 - **Büküm sırası optimizasyonu**: skor, dayama hareketi, takım değişimi, süre
-- **Maliyet tahmini**: malzeme, makine, işçilik, kurulum, genel gider, kâr
+- **Maliyet tahmini**: malzeme, makine, işçilik, kurulum, genel gider, kâr; malzeme fiyatı ve yoğunluğu Malzeme veritabanından gelir
 - **Simülasyon**: adım adım animasyon, kuvvet ve gerilim; duraklat/devam
 - **Şablonlar ve toplu işleme**: hazır şablonlardan proje oluşturma, CSV ile toplu hesap
-- **Malzeme veritabanı**: nüans ekleme, düzenleme, silme, fiyat girme ve karşılaştırma
+- **Malzeme veritabanı**: nüans ekleme, düzenleme, silme, fiyat girme ve karşılaştırma; eklenen/düzenlenen malzeme ve fiyat tüm sekmelerde kullanılır
 - **ESA S640 çıktısı**: kurulum föyü, büyük puntolu liste, adımlar CSV'si, düz açınım DXF'i ve `OKU-BENI.txt` içeren USB paketi (`ESA föy`)
 - **Takım kodu eşlemesi**: Katla kodları (ör. `PR-01`, `PR-D24`) tezgahtaki gerçek ponsan/kalıp numaralarına `~/.katla/tool-map.json` ile eşlenir; ESA föyü, büyük puntolu liste, adımlar CSV'si ve DXF bilgi bloğunda bu numaralar yazılır. Eşlemesi olmayan kod olduğu gibi kalır.
 - **Açı öğrenme**: ölçülen büküm açısına göre düzeltme kaydı (`Açı öğren`)
@@ -166,7 +166,7 @@ seçili ponsan/kalıp/tutucular, çarpışma, optimizasyon, maliyet, simülasyon
 
 ```powershell
 $env:QT_QPA_PLATFORM="offscreen"
-python -m unittest discover -s tests -p "test_*.py" -v   # 118 test
+python -m unittest discover -s tests -p "test_*.py" -v   # 122 test
 ```
 
 Testler: çekirdek matematik, profil/takım/makine veritabanı, DXF, ESA föy,

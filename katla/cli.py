@@ -12,7 +12,7 @@ import argparse
 import sys
 
 from .core import (
-    MATERIALS, SingleBend, compute_cone, fmt, kn_to_ton, material,
+    SingleBend, compute_cone, fmt, kn_to_ton, material, material_names,
     recommend_die, tonnage_per_meter,
 )
 
@@ -26,7 +26,8 @@ def _header(title: str) -> None:
 def cmd_materials(_args: argparse.Namespace) -> int:
     _header("Malzemeler")
     print(f"{'Ad':<20}{'σb (MPa)':>10}{'σy (MPa)':>10}{'E (GPa)':>9}")
-    for name, m in MATERIALS.items():
+    for name in material_names():
+        m = material(name)
         print(f"{name:<20}{m['sigma_b']:>10}{m['sigma_y']:>10}{m['e_mod']:>9}")
     return 0
 

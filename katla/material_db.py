@@ -40,6 +40,16 @@ class PriceUnit(Enum):
     METER = "meter"     # TL/m (profil icin)
 
 
+def default_k_offset(category: MaterialCategory) -> float:
+    """Kategoriye gore varsayilan K faktoru ofseti."""
+    return {
+        MaterialCategory.STAINLESS: 0.02,
+        MaterialCategory.ALUMINUM: -0.01,
+        MaterialCategory.COPPER_ALLOY: -0.02,
+        MaterialCategory.STEEL_HIGH: 0.03,
+    }.get(category, 0.0)
+
+
 @dataclass
 class MaterialGrade:
     """Malzeme nuans (grade)."""
@@ -53,6 +63,7 @@ class MaterialGrade:
     tensile_strength: float = 0.0    # MPa (sigma_b)
     yield_strength: float = 0.0      # MPa (sigma_y)
     elastic_modulus: float = 0.0     # GPa (E)
+    k_offset: float = 0.0            # K faktoru ofseti
     elongation: float = 0.0          # % (A)
     hardness_brinell: float = 0.0    # HB
     # Termik
@@ -182,6 +193,8 @@ class MaterialDatabase:
                             veri["category"] = MaterialCategory(veri["category"])
                         except ValueError:
                             veri["category"] = MaterialCategory.SPECIAL
+                    if "k_offset" not in veri:
+                        veri["k_offset"] = default_k_offset(veri["category"])
                     self.grades[k] = MaterialGrade(**veri)
                 for k, v in data.get("suppliers", {}).items():
                     veri = dict(v)
@@ -222,7 +235,8 @@ class MaterialDatabase:
             "standards": g.standards, "equivalents": g.equivalents,
             "density": g.density,
             "tensile_strength": g.tensile_strength, "yield_strength": g.yield_strength,
-            "elastic_modulus": g.elastic_modulus, "elongation": g.elongation,
+            "elastic_modulus": g.elastic_modulus, "k_offset": g.k_offset,
+            "elongation": g.elongation,
             "hardness_brinell": g.hardness_brinell,
             "thermal_conductivity": g.thermal_conductivity,
             "thermal_expansion": g.thermal_expansion,
@@ -306,7 +320,7 @@ class MaterialDatabase:
                 standards=["EN 10088-2", "ASTM A240"],
                 equivalents=["304", "SUS304", "1.4301"],
                 density=7900.0, tensile_strength=520, yield_strength=210,
-                elastic_modulus=200, elongation=45, hardness_brinell=150,
+                elastic_modulus=200, k_offset=0.02, elongation=45, hardness_brinell=150,
                 thermal_conductivity=15, thermal_expansion=17.0,
                 composition={"C": 0.07, "Cr": 18.5, "Ni": 9.0, "Mn": 2.0, "Si": 1.0},
             ),
@@ -316,7 +330,7 @@ class MaterialDatabase:
                 standards=["EN 10088-2"],
                 equivalents=["316", "SUS316", "1.4401"],
                 density=8000.0, tensile_strength=530, yield_strength=220,
-                elastic_modulus=200, elongation=40, hardness_brinell=155,
+                elastic_modulus=200, k_offset=0.02, elongation=40, hardness_brinell=155,
                 thermal_conductivity=15, thermal_expansion=16.5,
                 composition={"C": 0.07, "Cr": 17.0, "Ni": 11.0, "Mo": 2.2, "Mn": 2.0},
             ),
@@ -326,7 +340,7 @@ class MaterialDatabase:
                 standards=["EN 573-3", "EN 485-2"],
                 equivalents=["AlMg3", "AA5754", "3.3535"],
                 density=2660.0, tensile_strength=220, yield_strength=80,
-                elastic_modulus=70, elongation=18, hardness_brinell=55,
+                elastic_modulus=70, k_offset=-0.01, elongation=18, hardness_brinell=55,
                 thermal_conductivity=130, thermal_expansion=23.0,
                 composition={"Mg": 3.1, "Mn": 0.5, "Cr": 0.3, "Fe": 0.4, "Si": 0.4},
             ),
@@ -336,7 +350,7 @@ class MaterialDatabase:
                 standards=["EN 573-3", "EN 755-2"],
                 equivalents=["AlMg1SiCu", "AA6061", "3.3211"],
                 density=2700.0, tensile_strength=310, yield_strength=276,
-                elastic_modulus=69, elongation=12, hardness_brinell=95,
+                elastic_modulus=69, k_offset=-0.01, elongation=12, hardness_brinell=95,
                 thermal_conductivity=170, thermal_expansion=23.5,
                 composition={"Mg": 1.0, "Si": 0.6, "Cu": 0.28, "Cr": 0.2, "Fe": 0.7},
             ),
@@ -346,7 +360,7 @@ class MaterialDatabase:
                 standards=["SSAB Hardox"],
                 equivalents=["Weldox 450"],
                 density=7850.0, tensile_strength=1400, yield_strength=1200,
-                elastic_modulus=210, elongation=10, hardness_brinell=450,
+                elastic_modulus=210, k_offset=0.03, elongation=10, hardness_brinell=450,
                 thermal_conductivity=45, thermal_expansion=12.0,
                 composition={"C": 0.23, "Mn": 1.6, "Cr": 0.8, "Mo": 0.3, "B": 0.003},
             ),
@@ -356,7 +370,7 @@ class MaterialDatabase:
                 standards=["EN 13600"],
                 equivalents=["C11000", "Electrolytic Copper"],
                 density=8930.0, tensile_strength=220, yield_strength=70,
-                elastic_modulus=120, elongation=35, hardness_brinell=55,
+                elastic_modulus=120, k_offset=-0.02, elongation=35, hardness_brinell=55,
                 thermal_conductivity=390, thermal_expansion=17.0,
                 composition={"Cu": 99.90, "O": 0.04},
             ),
