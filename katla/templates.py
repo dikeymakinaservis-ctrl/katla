@@ -3,6 +3,8 @@
 Sablon projeler, toplu isleme, tekrar eden isler icin otomasyon.
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass, field
 from typing import Optional, Any
 from enum import Enum
@@ -18,6 +20,69 @@ from .jobs import Job, JobType, JobStatus, JobStore, get_job_store
 from .cost_estimation import CostEstimate, estimate_total_cost
 from .simulation import SimulationConfig, simulate_bending
 from .cnc_export import export_cnc, CNCFormat
+
+
+# CSV'de kullanilabilecek Turkce/Ingilizce parametre adlari
+CSV_PARAM_ALIASES = {
+    "malzeme": "material", "material": "material",
+    "kalinlik": "thickness", "thickness": "thickness",
+    "v": "v_die", "v_kalip": "v_die", "v_die": "v_die",
+    "yaricap": "radius", "radius": "radius",
+    "aci": "angle", "angle": "angle",
+    "kanat_a": "leg_a", "kenar_a": "leg_a", "leg_a": "leg_a",
+    "kanat_b": "leg_b", "kenar_b": "leg_b", "leg_b": "leg_b",
+    "boy": "length_m", "bukum_boyu": "length_m", "length_m": "length_m",
+    "ponsan": "punch_code", "punch_code": "punch_code",
+    "kalip": "die_code", "die_code": "die_code",
+    "taban": "base", "base": "base",
+    "kanat": "leg", "leg": "leg",
+    "d1": "d1", "d2": "d2",
+    "yukseklik": "height", "height": "height",
+    "parca": "pieces", "parca_sayisi": "pieces", "pieces": "pieces",
+    "ic_olcu": "inner_ref", "inner_ref": "inner_ref",
+    "legs_csv": "legs_csv",
+}
+
+
+def _tr_lower(text: str) -> str:
+    return (str(text).strip().lower()
+            .replace("ı", "i").replace("İ", "i")
+            .replace("ş", "s").replace("ğ", "g")
+            .replace("ü", "u").replace("ö", "o").replace("ç", "c"))
+
+
+def _coerce_param(param: TemplateParameter, value):
+    """CSV metnini parametre tipine cevirir."""
+    if isinstance(value, str):
+        value = value.strip()
+    if param.type == "int":
+        try:
+            return int(float(str(value).replace(",", ".")))
+        except (TypeError, ValueError):
+            return value
+    if param.type == "float":
+        try:
+            return float(str(value).replace(",", "."))
+        except (TypeError, ValueError):
+            return value
+    if param.type == "bool":
+        if isinstance(value, bool):
+            return value
+        return _tr_lower(value) in ("evet", "true", "1", "yes", "var")
+    return str(value) if value is not None else ""
+
+
+def normalize_parameters(template: ProjectTemplate, params: dict) -> dict:
+    """CSV/girdi anahtarlarini sablon parametre adlarina ve tiplerine cevirir."""
+    sonuc = {}
+    for ham, deger in (params or {}).items():
+        anahtar = _tr_lower(ham)
+        anahtar = CSV_PARAM_ALIASES.get(anahtar, anahtar)
+        sonuc[anahtar] = deger
+    for param in template.parameters:
+        if param.name in sonuc:
+            sonuc[param.name] = _coerce_param(param, sonuc[param.name])
+    return sonuc
 
 
 class TemplateCategory(Enum):
@@ -66,13 +131,15 @@ class ProjectTemplate:
     default_cnc_format: str = "generic"
 
     def instantiate(self, values: dict) -> dict:
-        """Sablonu degerlerle ornekle (degiskenleri yerine koy)."""
+        """Sablonu degerlerle ornekle (degiskenleri yerine koy).
+
+        Verilmeyen parametreler sablonun varsayilan degerini alir.
+        """
         result = deepcopy(self.defaults)
 
-        # Parametreleri uygula
         for param in self.parameters:
-            if param.name in values:
-                self._set_nested(result, param.name, values[param.name])
+            value = values[param.name] if param.name in values else param.default
+            self._set_nested(result, param.name, value)
 
         return result
 
@@ -435,9 +502,10 @@ class BatchJob:
 class BatchProcessor:
     """Toplu islem motoru."""
 
-    def __init__(self, output_dir: str = ""):
+    def __init__(self, output_dir: str = "", job_store=None):
         self.output_dir = Path(output_dir) if output_dir else Path.home() / ".katla" / "batch_output"
         self.output_dir.mkdir(parents=True, exist_ok=True)
+        self.job_store = job_store
 
     def process(self, batch: BatchJob,
                 progress_callback=None) -> BatchJob:
@@ -457,18 +525,20 @@ class BatchProcessor:
         for i, item in enumerate(batch.items):
             item.status = "processing"
             try:
-                # Sablonu ornekle
-                values = item.parameters
+                # Sablonu ornekle (Turkce anahtarlar dahil)
+                values = normalize_parameters(template, item.parameters)
                 instance = template.instantiate(values)
 
                 # Isi olustur
                 job = self._create_job_from_instance(template, instance)
                 if job:
-                    item.result = {"job_id": job.id}
-                    item.status = "done"
-
+                    store = self.job_store if self.job_store is not None else get_job_store()
+                    if store is not None:
+                        store.add(job)
                     # Ciktilari uret
-                    self._generate_outputs(job, template, output_dir, item.name)
+                    outputs = self._generate_outputs(job, template, output_dir, item.name)
+                    item.result = {"job_id": job.id, "outputs": outputs}
+                    item.status = "done"
 
             except Exception as e:
                 item.status = "error"
@@ -489,23 +559,38 @@ class BatchProcessor:
         from .profiles import calculate_profile, create_profile_segments
 
         job_type = instance.get("job_type", "single_bend")
+        # "batch" gibi JobType'da olmayan turler tek buku gibi islenir.
+        if job_type not in {jt.value for jt in JobType}:
+            job_type = "single_bend"
         job = Job(
             name=instance.get("name", "Batch Item"),
             job_type=JobType(job_type),
             status=JobStatus.CALCULATED,
+            machine_name=instance.get("machine", ""),
+            punch_code=instance.get("punch_code", ""),
+            die_code=instance.get("die_code", ""),
         )
 
         if job_type == "single_bend":
             from .jobs import BendRecord
+            leg_a = instance.get("leg_a")
+            leg_b = instance.get("leg_b")
+            if (leg_a is None or leg_b is None) and instance.get("legs_csv"):
+                ilk = str(instance.get("legs_csv", "50,50")).split(";")[0]
+                parcalar = [p.strip() for p in ilk.split(",") if p.strip()]
+                if len(parcalar) >= 2:
+                    leg_a, leg_b = float(parcalar[0]), float(parcalar[1])
+            leg_a = 50.0 if leg_a is None else float(leg_a)
+            leg_b = 50.0 if leg_b is None else float(leg_b)
             job.bend = BendRecord(
                 material=instance.get("material", "S235 Yumusak Celik"),
-                thickness=instance.get("thickness", 3.0),
-                v_die=instance.get("v_die", 24.0),
-                radius=instance.get("radius", 3.0),
-                angle=instance.get("angle", 90.0),
-                leg_a=instance.get("leg_a", 50.0),
-                leg_b=instance.get("leg_b", 50.0),
-                length_m=instance.get("length_m", 1.0),
+                thickness=float(instance.get("thickness", 3.0)),
+                v_die=float(instance.get("v_die", 24.0)),
+                radius=float(instance.get("radius", 3.0)),
+                angle=float(instance.get("angle", 90.0)),
+                leg_a=float(leg_a),
+                leg_b=float(leg_b),
+                length_m=float(instance.get("length_m", 1.0)),
             )
         elif job_type == "profile":
             from .jobs import ProfileRecord, ProfileBendRecord
@@ -549,21 +634,100 @@ class BatchProcessor:
         return job
 
     def _generate_outputs(self, job, template: ProjectTemplate,
-                          output_dir: Path, item_name: str):
-        """Cikti dosyalari uret."""
+                          output_dir: Path, item_name: str) -> list[str]:
+        """Cikti dosyalarini uret (PDF, DXF, CNC); yazilan yollari dondur."""
+        from . import report
+        from .core import SingleBend, compute_cone, compute_profile
+        from .profiles import calculate_profile
+        from .dxf_export import (
+            export_cone_dxf, export_flat_pattern_dxf, save_dxf_file,
+        )
+        from .optimizer import optimize_bend_sequence
+
         item_dir = output_dir / item_name
         item_dir.mkdir(parents=True, exist_ok=True)
+        produced: list[str] = []
+        job_type = job.job_type.value
 
-        for fmt in template.output_formats:
+        bend = None
+        profile_res = None
+        cone_res = None
+        calc = None
+        material_name = ""
+        thickness = radius = v_die = 0.0
+
+        if job_type == "single_bend" and job.bend:
+            b = job.bend
+            material_name, thickness, radius, v_die = (
+                b.material, b.thickness, b.radius, b.v_die)
+            bend = SingleBend(
+                material=b.material, thickness=b.thickness, v_die=b.v_die,
+                radius=b.radius, angle=b.angle, leg_a=b.leg_a, leg_b=b.leg_b,
+                length_m=b.length_m,
+            ).compute()
+            calc = calculate_profile(
+                "corner_bend_l",
+                {"leg_a": b.leg_a, "leg_b": b.leg_b, "angle": b.angle},
+                b.material, b.thickness, b.radius, b.v_die)
+        elif job_type == "profile" and job.profile:
+            p = job.profile
+            material_name, thickness, radius, v_die = (
+                p.material, p.thickness, p.radius, p.v_die)
+            calc = calculate_profile(
+                p.profile_type, p.params, material_name, thickness, radius, v_die)
+            profile_res = compute_profile(
+                calc.segments, material_name, thickness, radius, v_die)
+        elif job_type == "cone" and job.cone:
+            c = job.cone
+            thickness = c.thickness
+            cone_res = compute_cone(c.d1, c.d2, c.height, c.thickness,
+                                    c.pieces, inner_ref=c.inner_ref)
+        else:
+            return produced
+
+        for fmt in template.output_formats or ["pdf"]:
             if fmt == "pdf":
-                # PDF uret
-                pass
+                path = item_dir / f"{item_name}.pdf"
+                if job_type == "single_bend":
+                    report.export_bend(str(path), bend)
+                elif job_type == "profile":
+                    report.export_profile(str(path), profile_res, calc.segments,
+                                          material_name, thickness, radius, v_die)
+                elif job_type == "cone":
+                    c = job.cone
+                    report.export_cone(str(path), cone_res, c.d1, c.d2,
+                                       c.height, c.thickness)
+                produced.append(str(path))
             elif fmt == "dxf":
-                # DXF uret
-                pass
-            elif fmt == "cnc":
-                # CNC uret
-                pass
+                if job_type == "cone":
+                    content = export_cone_dxf(
+                        cone_res, material_name="", thickness=thickness,
+                        title=f"Koni {item_name}")
+                else:
+                    content = export_flat_pattern_dxf(
+                        calc, material_name, thickness, radius, v_die)
+                path = item_dir / f"{item_name}.dxf"
+                if not save_dxf_file(content, str(path)):
+                    raise OSError(f"DXF yazilamadi: {path}")
+                produced.append(str(path))
+            elif fmt == "cnc" and job_type in ("single_bend", "profile"):
+                try:
+                    cnc_fmt = CNCFormat(template.default_cnc_format)
+                except ValueError:
+                    cnc_fmt = CNCFormat.GENERIC
+                punch = job.punch_code or ""
+                die = job.die_code or ""
+                adet = max(1, calc.bend_count)
+                seq = optimize_bend_sequence(
+                    calc, [punch] * adet, [die] * adet,
+                    machine_name=job.machine_name or "")
+                prog = export_cnc(seq.steps, calc, cnc_fmt, punch, die,
+                                  job.machine_name or "")
+                path = item_dir / f"{item_name}.cnc"
+                if not prog.save(str(path)):
+                    raise OSError(f"CNC yazilamadi: {path}")
+                produced.append(str(path))
+        return produced
 
     def _generate_batch_report(self, batch: BatchJob, output_dir: Path):
         """Batch islem raporu."""

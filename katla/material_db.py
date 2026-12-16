@@ -432,6 +432,27 @@ class MaterialDatabase:
                 supplier_id="SUP-001", price=210.0, unit=PriceUnit.KG,
                 currency="TL", min_order_kg=500, delivery_time_days=7,
             ),
+            PriceEntry(
+                id="PRC-006", material_grade="1.4401",
+                thickness_min=0.5, thickness_max=20.0,
+                width_min=500, width_max=1500,
+                supplier_id="SUP-002", price=320.0, unit=PriceUnit.KG,
+                currency="TL", min_order_kg=200, delivery_time_days=2,
+            ),
+            PriceEntry(
+                id="PRC-007", material_grade="6061",
+                thickness_min=0.5, thickness_max=10.0,
+                width_min=1000, width_max=2000,
+                supplier_id="SUP-003", price=185.0, unit=PriceUnit.KG,
+                currency="TL", min_order_kg=1000, delivery_time_days=5,
+            ),
+            PriceEntry(
+                id="PRC-008", material_grade="CU-ETP",
+                thickness_min=0.5, thickness_max=20.0,
+                width_min=500, width_max=2000,
+                supplier_id="SUP-001", price=380.0, unit=PriceUnit.KG,
+                currency="TL", min_order_kg=500, delivery_time_days=7,
+            ),
         ]
 
         for p in sample_prices:
@@ -612,20 +633,28 @@ class MaterialDatabase:
             if not g:
                 continue
             price = self.get_best_price(grade, thickness, width)
-            if not price:
-                continue
-            # Levha agirligi
+            fallback = price is None
+            if price is None:
+                # Fiyat kaydi olmayan (ornegin yeni eklenen) malzeme de
+                # karsilastirmada gorunsun; varsayilan fiyat kullanilir.
+                unit_price = 85.0
+                currency = "TL"
+            else:
+                unit_price = price.price
+                currency = price.currency
+            # Levha agirligi: hacim (m3) * yogunluk (kg/m3) = kg
             area = (width / 1000.0) * (length / 1000.0)
             volume = area * (thickness / 1000.0)
-            weight = volume * (g.density / 1000.0)  # ton -> kg
-            cost = weight * price.price
+            weight = volume * g.density
+            cost = weight * unit_price
             results.append({
                 "grade": grade,
                 "name": g.name,
-                "price_per_kg": price.price,
+                "price_per_kg": unit_price,
                 "weight_kg": weight,
                 "total_cost": cost,
-                "currency": price.currency,
+                "currency": currency,
+                "fallback_price": fallback,
             })
         return sorted(results, key=lambda x: x["total_cost"])
 

@@ -500,16 +500,25 @@ class MainWindow(QMainWindow):
 
     def export_dxf(self) -> None:
         """Etkin parcayi duz acinim DXF olarak yazar."""
-        from .dxf_export import export_flat_pattern_dxf, save_dxf_file
+        from .dxf_export import (
+            export_cone_dxf, export_flat_pattern_dxf, save_dxf_file,
+        )
         path, _filter = QFileDialog.getSaveFileName(
             self, "DXF olarak kaydet", str(Path.home() / "katla-acinim.dxf"),
             "DXF (*.dxf)")
         if not path:
             return
         try:
-            segs, mat, t, r, v = self._etkin_parca()
-            calc = self._profil_hesabi(segs, mat, t, r, v)
-            icerik = export_flat_pattern_dxf(calc, mat, t, r, v)
+            if self.stack.currentIndex() == 2:
+                cone = self.cone_tab
+                res = cone._res()
+                icerik = export_cone_dxf(
+                    res, material_name="", thickness=cone.t.value() * cone._to_mm(),
+                    title="Koni acinimi")
+            else:
+                segs, mat, t, r, v = self._etkin_parca()
+                calc = self._profil_hesabi(segs, mat, t, r, v)
+                icerik = export_flat_pattern_dxf(calc, mat, t, r, v)
             if not save_dxf_file(icerik, path):
                 raise OSError("Dosya yazılamadı: " + path)
         except Exception as exc:  # noqa: BLE001 - kullaniciya goster
@@ -521,6 +530,12 @@ class MainWindow(QMainWindow):
         """Etkin parcayi secilen bicimde CNC programi olarak yazar."""
         from .cnc_export import CNCFormat, export_cnc
         from .optimizer import optimize_bend_sequence
+        if self.stack.currentIndex() == 2:
+            QMessageBox.information(
+                self, "CNC aktar",
+                "Koni açınımı için CNC büküm programı üretilmez.\n"
+                "PDF veya DXF çıktısını kullanın.")
+            return
         formatlar = [f.value for f in CNCFormat]
         secim, ok = QInputDialog.getItem(self, "CNC aktar", "Biçim:", formatlar, 0, False)
         if not ok:
@@ -560,6 +575,12 @@ class MainWindow(QMainWindow):
 
     def export_esa(self, folder: str | None = None) -> None:
         """ESA S640 kurulum föyü ve düz açınım DXF'i üretir."""
+        if self.stack.currentIndex() == 2:
+            QMessageBox.information(
+                self, "ESA föy",
+                "ESA S640 kurulum föyü büküm işleri içindir.\n"
+                "Koni açınımı için PDF veya DXF çıktısını kullanın.")
+            return
         if folder is None:
             folder = QFileDialog.getExistingDirectory(
                 self, "ESA S640 çıktı klasörü", str(Path.home()))
@@ -577,6 +598,12 @@ class MainWindow(QMainWindow):
     def learn_angle(self) -> None:
         """Ölçülen büküm açısını öğrenir; düzeltme sonraki föylerde görünür."""
         from .esa_export import record_angle
+
+        if self.stack.currentIndex() == 2:
+            QMessageBox.information(
+                self, "Açı öğren",
+                "Koni açınımı için büküm açısı öğrenilmez.")
+            return
 
         job = self._esa_job()
         count = max(1, job.bend_count)
@@ -604,22 +631,27 @@ class MainWindow(QMainWindow):
         )
 
         bend = self.bend_tab
+        bm = bend._to_mm()
         width_mm = max(1.0, bend.bend_len.value() * 1000.0)
         punch, die = bend.selected_tool_codes()
 
         if self.stack.currentIndex() == 1:
             prof = self.profile_tab
+            pm = prof._to_mm()
             segs = [(s.length, s.angle) for s in prof.segments()]
-            job = build_job(segs, prof.mat.current_text(), prof.thickness.value(),
-                            prof.radius.value(), prof.v_die.value(), width_mm,
-                            punch, die, part_name="Profil")
+            job = build_job(segs, prof.mat.current_text(),
+                            prof.thickness.value() * pm,
+                            prof.radius.value() * pm, prof.v_die.value() * pm,
+                            width_mm, punch, die, part_name="Profil")
             job.warnings.append(
                 f"Parça genişliği Büküm sekmesinden alındı: {width_mm:.0f} mm.")
         else:
-            job = build_job([(bend.leg_a.value(), bend.angle.value()),
-                             (bend.leg_b.value(), 0.0)],
-                            bend.mat.current_text(), bend.thickness.value(),
-                            bend.radius.value(), bend.v_die.value(), width_mm,
+            job = build_job([(bend.leg_a.value() * bm, bend.angle.value()),
+                             (bend.leg_b.value() * bm, 0.0)],
+                            bend.mat.current_text(),
+                            bend.thickness.value() * bm,
+                            bend.radius.value() * bm,
+                            bend.v_die.value() * bm, width_mm,
                             punch, die, part_name="Tek büküm")
         job.angle_correction = learned_angle_correction(job)
         job.bend_corrections = learned_bend_corrections(job)

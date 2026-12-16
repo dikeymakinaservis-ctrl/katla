@@ -286,3 +286,114 @@ Aşağıdaki maddeler bu turda kapatıldı (84 test geçiyor):
 Arayüzde hâlâ düğmesi olmayan modüller: `unfolding` (DXF'ten büküm algılama),
 `jobs` (iş geçmişi görüntüleme; toplu işlem içinde kullanılır), `bend_sequence`,
 `springback` (detaylı model), `custom_tool` (özel takım tasarımı).
+
+---
+
+## 8. 2026-12-16 yeniden denetim
+
+89 birim/duman testi geçiyor, ancak aşağıdaki hatalar testlerde yakalanmıyor.
+Hepsi ekransız sınama betiğiyle tek tek doğrulandı; kod değiştirilmedi.
+
+### P0 — özellik var görünüyor, iş yapmıyor
+
+1. **Toplu işlem çıktı üretmiyor.** `BatchProcessor._generate_outputs`
+   içindeki `pdf`, `dxf`, `cnc` dalları yalnız `pass`. `run_batch` her parça
+   için "hazır" yazıyor ve durum `done` oluyor; klasörde yalnız
+   `batch_report.json` var (tek parçalı sınamada doğrulandı: `dosyalar:
+   ['probe\batch_report.json']`). İşler `JobStore`'a da kaydedilmiyor.
+   Ayrıca CSV örnek metni `kalınlik=3` gibi Türkçe anahtar kullanıyor;
+   şablon parametreleri `thickness`, `material` gibi İngilizce adlarla
+   aranıyor, yani bu değerler sessizce yok sayılıyor. Şablon listesindeki
+   "Toplu Isleme (Batch)" seçilirse `JobType("batch")` hata verir.
+2. **Maliyet sekmesi girdileri toplamı değiştirmiyor.** `Genel toplam`
+   büküm 3 → 9, kurulum 30 → 120 dk, hurda %5 → %50 değişimlerinde aynı
+   kaldı (10.421,43 TL). Nedenleri: profil hep 1 bükümlü
+   `corner_bend_l` ile kuruluyor (`bend_count` yalnız bölmede kullanılıyor);
+   `estimate_machine_time` kurulumu sabit 30 dk alıyor; kurulum maliyeti
+   sabit 350 TL; `estimate_total_cost` aldığı `scrap_rate` parametresini
+   hiç kullanmıyor (hurda iki yerde sabit %5). Ayrıca malzeme uzunluğu
+   `leg_a = uzunluk`, `leg_b = uzunluk/2` alınarak üretiliyor; 2000 mm sac
+   için açınım ≈ 2994 mm çıkıyor, malzeme maliyeti ~%50 fazla. Kg başına
+   kutucuğu yoğunluğu hep 7850 alıyor (alüminyum/paslanmaz yanlış).
+3. **Maliyet kutucukları üst üste biniyor.** `t_handling` ve `t_overhead`
+   aynı ızgara hücresine (1, 2) eklenmiş; ekranda geometrileri aynı
+   `(1012, 77, 166, 56)` — biri diğerinin üstünü kapatıyor.
+4. **Malzeme karşılaştırması 1000 kat yanlış.**
+   `MaterialDatabase.material_cost_comparison` ağırlığı
+   `hacim * (yoğunluk / 1000)` ile hesaplıyor; 3 mm 1000×1000 S235 için
+   23,55 kg yerine 0,02355 kg, maliyet 2.001,75 TL yerine 2,00 TL
+   buluyor. Listede seçilebilen 1.4401, 6061 ve CU-ETP için fiyat kaydı
+   yok; sonuç sessizce boş dönüyor. Eklenen yeni malzemenin de fiyatı
+   olmadığı için karşılaştırmada hiç görünmüyor.
+5. **İnç modunda ESA föyü yanlış değer yazıyor.** `MainWindow._esa_job`
+   alanları `_to_mm()` ile çevirmeden kullanıyor. 3 mm / 50 mm / V24 iken
+   inç moduna geçilince ESA işi kalınlık 0,1181 mm, kanat 1,9685 mm, V
+   0,9449 mm oluyor; föy, liste, CSV ve DXF yanlış birime göre dolar.
+6. **Koni ve diğer sekmelerde ESA/DXF/CNC yanlış parçayı alıyor.**
+   `_esa_job` ve `_etkin_parca` yalnız sekme 1 (Profil) ile sekmeyi ayırıyor;
+   diğer her sekmede Büküm sekmesinin değerleri kullanılıyor. Koni
+   sekmesinde ESA föyü "Tek büküm" üretiyor, DXF/CNC de Büküm sekmesinin
+   parçasını veriyor (sınamada Koni ve Büküm kenar listeleri aynı çıktı).
+   Profil sekmesinde ponsan/kalıp da Büküm sekmesinden alınıyor.
+7. **Optimizasyon hedefi hiçbir şeyi değiştirmiyor.** `min_collisions`,
+   `min_cycle_time`, `min_bg_moves` seçimlerinde çıktı birebir aynı
+   (sınamada doğrulandı). `_evaluate_order` çarpışma cezasını sabit 0
+   bırakıyor, `config.goal` hiç kullanılmıyor, tüm permütasyonlar
+   denenmiyor (yalnız 5 sezgisel sıra), takım değişimi sabit 0.
+8. **Simülasyon "Hız Çarpanı" ters çalışıyor.** Hız 1 / 2 / 4 iken kare
+   sayısı 162 / 325 / 651, oynatma süresi 5,4 / 10,8 / 21,7 sn oluyor;
+   büyük çarpan animasyonu hızlandırmıyor, uzatıyor. `_generate_sheet_polygon`
+   ayrıca yarıçap/kalınlığı kullanıcıdan değil sabit `3.0 + 1.5`'ten alıyor.
+
+### P1 — eksik / kısmen çalışan
+
+- **Çarpışma raporu**: her büküm adımında parçanın tamamı için aynı poligon
+  kullanılıyor; aynı çakışma her bükümde tekrar listeleniyor (varsayılan
+  U profil: 5 hata, 6 uyarı, çoğu tekrar). Backgauge konumları hiç
+  verilmiyor, bu yüzden dayama çarpışması hep boş. Profil tipi, parametre,
+  ponsan/kalıp/makine değişince `refresh` bağlı değil; yalnız düğme ya da
+  kalınlık/V/R/malzeme değişimi yeniliyor. Çizim yok, yalnız metin var.
+- **Birim yayılımı**: `MaterialTab` ve `TemplatesTab` içinde `set_unit` yok.
+  İnç modunda malzeme karşılaştırma alanları 3,0 mm olarak kalıyor ve
+  hesap mm'ye çevrilmiyor. Ayrıca şablon diyalogundaki mm değerleri inç
+  modunda doğrudan alanlara yazılıyor (25,4 kat hata).
+- **Kaydet/Aç**: malzeme karşılaştırmasındaki seçili nüanslar, toplu işlem
+  CSV metni ve günlüğü kaydedilmiyor (`state materials` yalnız ölçüleri
+  içeriyor).
+- **Profil sekmesi CNC**: ponsan/kalıp kodları Büküm sekmesinden alınıyor;
+  Büküm sekmesinde seçim yoksa CNC çıktısında `PUNCH`/`DIE` satırı olmuyor.
+- **Malzeme sekmesi**: yalnız malzeme eklenebiliyor; düzenleme/silme ve
+  fiyat ekleme yok. Fiyatsız yeni malzeme tabloda "—" ve karşılaştırmada
+  görünmüyor.
+- **Belge**: README ve bu belgenin §7 başlığı 84 test diyor; güncel sayı 89.
+
+---
+
+## 9. 2026-12-16 P0 düzeltmeleri
+
+§8'deki P0 maddeleri düzeltildi; 102 test geçiyor (`test_p0_fixes.py` yeni).
+
+- **Toplu işlem**: PDF, DXF ve CNC çıktıları gerçekten yazılıyor; işler
+  `JobStore`'a kaydediliyor. CSV'de Türkçe parametre adları (`kalınlık`,
+  `malzeme`, `kalıp` vb.) şablon alanlarına çevriliyor. Eksik parametreler
+  şablonun varsayılanını alıyor. "Toplu Isleme (Batch)" şablonu artık hata
+  vermiyor, `legs_csv` ilk kanat çiftini kullanıyor.
+- **Maliyet**: Büküm sayısı, kurulum süresi ve hurda oranı toplamı gerçekten
+  değiştiriyor; malzeme uzunluğu sac uzunluğu olarak alınıyor. Nakliye ve
+  genel gider kutucukları artık üst üste binmiyor. Kg başına fiyat malzeme
+  yoğunluğunu kullanıyor.
+- **Malzeme karşılaştırması**: Ağırlık `hacim × yoğunluk` olarak hesaplanıyor
+  (1000 kat hata giderildi). 1.4401, 6061 ve CU-ETP için örnek fiyatlar eklendi;
+  fiyatı olmayan yeni malzemeler varsayılan fiyatla karşılaştırmada görünüyor.
+- **Birim / inç**: Malzeme sekmesi birim değişimine katılıyor; şablon
+  değerleri inç modunda çevriliyor; ESA işi alanları mm'ye çeviriyor.
+- **Koni çıktıları**: Koni sekmesinde DXF gerçek koni açınımını (sektör)
+  yazıyor. CNC ve ESA föyü koni için büküm dosyası üretmiyor, açıklayıcı
+  ileti gösteriyor.
+- **Optimizasyon**: Tüm sıralamalar deneniyor (sınır `max_permutations`),
+  gerçek çarpışma raporu ve takım değişimi hesaplanıyor, hedef ağırlıkları
+  (`min_collisions`, `min_bg_moves`, `min_tool_changes`, `min_cycle_time`)
+  uygulanıyor. `ProfileCalculation.params` artık kalınlık/yarıçap/V/malzeme
+  değerlerini içeriyor.
+- **Simülasyon**: Hız çarpanı kare sayısını azaltarak oynatmayı kısaltıyor;
+  sac profili seçilen yarıçap ve kalınlığı kullanıyor.

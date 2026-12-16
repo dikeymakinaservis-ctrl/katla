@@ -269,11 +269,18 @@ SEGMENT_GENERATORS: dict[str, callable] = {
 
 
 def create_profile_segments(template_key: str, params: dict[str, float]) -> list[ProfileSegment]:
-    """Sablon anahtari ve parametrelerden segmentleri olustur."""
+    """Sablon anahtari ve parametrelerden segmentleri olustur.
+
+    Parametre sozlugunde sablona ait olmayan ek alanlar (malzeme, kalinlik,
+    takim kodu vb.) bulunabilir; bunlar yok sayilir.
+    """
     generator = SEGMENT_GENERATORS.get(template_key)
     if not generator:
         return []
-    return generator(**params)
+    import inspect
+    kabul = inspect.signature(generator).parameters
+    uygun = {k: v for k, v in params.items() if k in kabul}
+    return generator(**uygun)
 
 
 def get_profile_template(key: str) -> Optional[ProfileTemplate]:
@@ -309,11 +316,17 @@ def calculate_profile(template_key: str, params: dict[str, float],
     mat = material(material_name)
     k = k_factor(radius, thickness, mat)
 
+    # Hesap parametreleri (kalınlık, yarıçap, V, malzeme) sonuç nesnesinde de
+    # saklanır; maliyet, çarpışma, optimizasyon ve DXF modülleri bunları okur.
+    hesap_params = dict(params)
+    hesap_params.update({"thickness": thickness, "radius": radius,
+                         "v_die": v_die, "material_name": material_name})
+
     segments = create_profile_segments(template_key, params)
     if not segments:
         return ProfileCalculation(
             template_key=template_key,
-            params=params,
+            params=hesap_params,
             segments=[],
             flat_length=0.0,
             bend_count=0,
@@ -345,7 +358,7 @@ def calculate_profile(template_key: str, params: dict[str, float],
 
     return ProfileCalculation(
         template_key=template_key,
-        params=params,
+        params=hesap_params,
         segments=segments,
         flat_length=flat_length,
         bend_count=bend_count,

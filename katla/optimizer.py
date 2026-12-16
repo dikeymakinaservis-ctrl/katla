@@ -133,13 +133,37 @@ def count_tool_changes(punch_codes: list[str], die_codes: list[str]) -> int:
 
 def collision_score(report: 'CollisionReport') -> float:
     """Carpisma raporundan skor (0-1, 1 = hic carpisma yok)."""
-    if report.total_checked == 0:
-        return 1.0
-    errors = len([c for c in report.collisions if c.severity == 'ERROR'])
-    warns = len([c for c in report.collisions if c.severity == 'WARNING'])
+    errors = len([c for c in report.collisions if c.severity == Severity.ERROR])
+    warns = len([c for c in report.collisions if c.severity == Severity.WARNING])
     # Hata = -0.5, Uyari = -0.2
     penalty = errors * 0.5 + warns * 0.2
     return max(0.0, 1.0 - penalty)
+
+
+def _goal_weights(config: OptimizationConfig) -> tuple[float, float, float, float]:
+    """Hedefe gore (carpisma, backgauge, takim, sure) agirliklari."""
+    goal = config.goal
+    if isinstance(goal, str):
+        try:
+            goal = OptimizationGoal(goal)
+        except ValueError:
+            goal = OptimizationGoal.BALANCED
+    hedefler = {
+        OptimizationGoal.MIN_COLLISIONS: (1.0, 0.05, 0.05, 0.05),
+        OptimizationGoal.MIN_BACKGAUGE_MOVES: (0.05, 1.0, 0.05, 0.05),
+        OptimizationGoal.MIN_TOOL_CHANGES: (0.05, 0.05, 1.0, 0.05),
+        OptimizationGoal.MIN_CYCLE_TIME: (0.05, 0.05, 0.05, 1.0),
+    }
+    if goal in hedefler:
+        return hedefler[goal]
+    return (config.collision_weight, config.bg_move_weight,
+            config.tool_change_weight, config.time_weight)
+
+
+def _code_at(codes: list[str], index: int) -> str:
+    if not codes:
+        return ""
+    return codes[index % len(codes)]
 
 
 # ---------------------------------------------------------------------------
@@ -162,59 +186,38 @@ def optimize_bend_sequence(profile_calc: ProfileCalculation,
     bends = [(i, seg) for i, seg in enumerate(segments[:-1]) if seg.angle > 0]
     n_bends = len(bends)
 
-    if n_bends <= 1:
-        return _build_sequence(bends, profile_calc, [0], config)
+    if n_bends == 0:
+        return OptimizedSequence(original_flat=profile_calc.flat_length,
+                                 optimized_flat=profile_calc.flat_length)
 
-    # Tum permutasyonlari dene (kucuk n icin)
-    max_perm = min(config.max_permutations, math.factorial(n_bends))
+    max_perm = max(1, min(config.max_permutations, math.factorial(n_bends)))
+    if n_bends == 1:
+        score, report, seq = _evaluate_order(
+            [0], bends, profile_calc, config, punch_codes, die_codes,
+            machine_name, upper_holder_codes, lower_holder_codes)
+        seq.collision_report = report
+        seq.score = score
+        return seq
+
     best_score = -1.0
-    best_order = None
+    best_seq = None
     best_report = None
-
-    # Once orijinal sirayi degerlendir
-    orders_to_try = [list(range(n_bends))]
-
-    # Ters sirayi ekle
-    if config.allow_reverse:
-        orders_to_try.append(list(reversed(range(n_bends))))
-
-    # Rastgele/heuristic siralar ekleyebiliriz
-    # Carpisma azaltmak icin: once dis bükümler, sonra ic bükümler
-    outer_first = [i for i, (idx, seg) in enumerate(bends) if _is_outer_bend(seg)]
-    inner_first = [i for i, (idx, seg) in enumerate(bends) if not _is_outer_bend(seg)]
-    orders_to_try.append(outer_first + inner_first)
-
-    # En kucuk aci once
-    orders_to_try.append(sorted(range(n_bends), key=lambda i: bends[i][1].angle))
-
-    # En buyuk aci once
-    orders_to_try.append(sorted(range(n_bends), key=lambda i: -bends[i][1].angle))
-
-    # Benzersiz siralar
-    seen = set()
-    unique_orders = []
-    for order in orders_to_try:
-        tup = tuple(order)
-        if tup not in seen:
-            seen.add(tup)
-            unique_orders.append(order)
-
-    # Her sirayi degerlendir
-    for order in unique_orders[:max_perm]:
-        score, report, seq = _evaluate_order(order, bends, profile_calc,
-                                             config, punch_codes, die_codes)
-        if score > best_score:
+    denenen = 0
+    for order in permutations(range(n_bends)):
+        if denenen >= max_perm:
+            break
+        denenen += 1
+        score, report, seq = _evaluate_order(
+            list(order), bends, profile_calc, config, punch_codes, die_codes,
+            machine_name, upper_holder_codes, lower_holder_codes)
+        if score > best_score + 1e-9:
             best_score = score
-            best_order = order
+            best_seq = seq
             best_report = report
 
-    # En iyi sirayi kullanarak final sequence olustur
-    final_seq = _build_sequence([bends[i] for i in best_order], profile_calc,
-                                best_order, config)
-    final_seq.collision_report = best_report
-    final_seq.score = best_score
-
-    return final_seq
+    best_seq.collision_report = best_report
+    best_seq.score = best_score
+    return best_seq
 
 
 def _is_outer_bend(seg) -> bool:
@@ -225,48 +228,49 @@ def _is_outer_bend(seg) -> bool:
 
 def _evaluate_order(order: list[int], bends: list, profile_calc: ProfileCalculation,
                     config: OptimizationConfig,
-                    punch_codes: list[str], die_codes: list[str]) -> tuple[float, 'CollisionReport', 'OptimizedSequence']:
-    """Bir sirayi degerlendir."""
-    # Bu siralamayla sequence olustur
+                    punch_codes: list[str], die_codes: list[str],
+                    machine_name: str = "",
+                    upper_holder_codes: list[str] | None = None,
+                    lower_holder_codes: list[str] | None = None) -> tuple[float, 'CollisionReport', 'OptimizedSequence']:
+    """Bir sirayi degerlendir: gercek carpisma raporu, sure ve takim puani."""
     ordered_bends = [bends[i] for i in order]
-
-    # Carpisma kontrolu (simule)
-    # Gercekte collision.check_sequence_collisions cagrilmali
-    # Simdilik basit skor
-    collision_penalty = 0.0
-
-    # Backgauge hareketleri
-    bg_positions = [b[1].length for b in ordered_bends]
-    bg_moves = count_backgauge_moves(bg_positions)
-
-    # Takim degisimleri
-    p_codes = [punch_codes[i % len(punch_codes)] for i in range(len(ordered_bends))]
-    d_codes = [die_codes[i % len(die_codes)] for i in range(len(ordered_bends))]
-    tool_changes = count_tool_changes(p_codes, d_codes)
-
-    # Sure tahmini
-    total_time = 0.0
-    for _, seg in ordered_bends:
-        total_time += 8.0  # basit
-
-    total_time += bg_moves * config.time_per_bg_move
-    total_time += tool_changes * config.time_per_tool_change
-
-    # Skor hesapla (0-100)
-    score = 100.0
-    score -= collision_penalty * config.collision_weight * config.max_collision_penalty
-    score -= (bg_moves - 1) * config.bg_move_weight * 5.0
-    score -= tool_changes * config.tool_change_weight * 10.0
-    score -= (total_time / 60.0) * config.time_weight * 2.0  # dakika bazinda
-    score = max(0.0, min(100.0, score))
-
-    # Basit collision report
-    from .collision import CollisionReport
-    report = CollisionReport()
-
-    # Sequence olustur
     seq = _build_sequence(ordered_bends, profile_calc, order, config)
 
+    # Takim degisimleri (siralamadaki orijinal büküm indeksine gore)
+    p_codes = [_code_at(punch_codes, orig_idx) for orig_idx, _ in ordered_bends]
+    d_codes = [_code_at(die_codes, orig_idx) for orig_idx, _ in ordered_bends]
+    tool_changes = count_tool_changes(p_codes, d_codes)
+    bg_moves = seq.backgauge_moves
+
+    # Sure tahmini
+    total_time = (sum(s.estimated_time for s in seq.steps)
+                  + bg_moves * config.time_per_bg_move
+                  + tool_changes * config.time_per_tool_change)
+    seq.tool_changes = tool_changes
+    seq.estimated_cycle_time = total_time
+
+    # Gercek carpisma raporu (varsa)
+    params = profile_calc.params if isinstance(profile_calc.params, dict) else {}
+    mat = params.get("material_name", "S235 Yumusak Celik")
+    t = params.get("thickness", 3.0)
+    r = params.get("radius", 3.0)
+    v = params.get("v_die", 24.0)
+    punch0 = next((c for c in punch_codes if c), "")
+    die0 = next((c for c in die_codes if c), "")
+    ust = (upper_holder_codes or [""])[0]
+    alt = (lower_holder_codes or [""])[0]
+    report = check_sequence_collisions(
+        profile_calc, mat, t, r, v, punch0, die0,
+        machine_name or "", ust, alt)
+
+    w_col, w_bg, w_tool, w_time = _goal_weights(config)
+    collision_penalty = 1.0 - collision_score(report)
+    score = 100.0
+    score -= collision_penalty * w_col * 100.0
+    score -= max(0, bg_moves - 1) * w_bg * 10.0
+    score -= tool_changes * w_tool * 20.0
+    score -= (total_time / 60.0) * w_time * 10.0
+    score = max(0.0, min(100.0, score))
     return score, report, seq
 
 
@@ -329,7 +333,7 @@ def _build_sequence(bends: list, profile_calc: ProfileCalculation,
         backgauge_moves=bg_moves,
         tool_changes=tool_changes,
         estimated_cycle_time=total_time,
-        score=100.0,
+        score=0.0,
     )
     return seq
 

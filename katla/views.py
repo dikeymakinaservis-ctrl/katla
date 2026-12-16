@@ -1527,7 +1527,7 @@ class CostTab(QWidget):
         stats.addWidget(self.t_tool, 1, 0)
         stats.addWidget(self.t_setup, 1, 1)
         stats.addWidget(self.t_handling, 1, 2)
-        stats.addWidget(self.t_overhead, 1, 2)
+        stats.addWidget(self.t_overhead, 1, 3)
         right.addLayout(stats)
 
         self.t_profit = StatTile("KAR MARJI", "TL", theme.OK, big=False)
@@ -1575,8 +1575,9 @@ class CostTab(QWidget):
         self.refresh()
 
     def calculate(self) -> None:
-        from .cost_estimation import estimate_total_cost
-        from .profiles import calculate_profile
+        from .cost_estimation import estimate_total_cost, material_density
+        from .profiles import ProfileCalculation
+        from .core import k_factor
 
         try:
             mat = self.mat.current_text()
@@ -1584,25 +1585,36 @@ class CostTab(QWidget):
             width = self.width.value()
             length = self.length.value()
             machine = self.machine.current_text() or ""
-            bend_count = int(self.bend_count.value())
+            bend_count = max(1, int(self.bend_count.value()))
+            setup_time = max(0.0, self.setup_time.value())
             overhead = self.overhead.value()
             margin = self.margin.value()
             scrap = self.scrap.value()
 
-            # Kullanici girdilerine gore profil hesapla
-            t_mm = thickness * self._to_mm() if self._unit == "inç" else thickness
-            w_mm = width * self._to_mm() if self._unit == "inç" else width
-            l_mm = length * self._to_mm() if self._unit == "inç" else length
+            # Kullanici girdilerini mm'ye cevir (profil kosullari mm ister)
+            m = self._to_mm()
+            t_mm = thickness * m
+            w_mm = width * m
+            l_mm = length * m
 
-            # Tek büküm icin profil
-            params = {
-                "leg_a": l_mm,
-                "leg_b": l_mm / 2,
-                "angle": 90.0,
-            }
-            calc = calculate_profile(
-                "corner_bend_l", params,
-                mat, t_mm, max(1.0, t_mm / 2), max(6.0 * t_mm, 24.0),
+            # Sac uzunlugu l_mm, büküm sayisi kullanicinin girdigi adet.
+            # Her büküm ayni aci (90°) kabul edilir; toplam duz boy = l_mm.
+            r_mm = max(0.1, t_mm / 2)
+            v_mm = max(6.0 * t_mm, 24.0)
+            seg_len = l_mm / (bend_count + 1)
+            segments = ([ProfileSegment(seg_len, 90.0) for _ in range(bend_count)]
+                        + [ProfileSegment(seg_len, 0.0)])
+            calc = ProfileCalculation(
+                template_key="sheet",
+                params={"thickness": t_mm, "radius": r_mm, "v_die": v_mm,
+                        "material_name": mat, "length": l_mm},
+                segments=segments,
+                flat_length=l_mm,
+                bend_count=bend_count,
+                total_deduction=0.0,
+                deductions=[0.0] * bend_count,
+                k_factor_used=k_factor(r_mm, t_mm, material(mat)),
+                warnings=[],
             )
 
             est = estimate_total_cost(
@@ -1614,7 +1626,8 @@ class CostTab(QWidget):
                 width=w_mm,
                 overhead_percent=overhead,
                 profit_margin_percent=margin,
-                scrap_rate=scrap / 100,
+                scrap_rate=max(0.0, scrap) / 100.0,
+                setup_time_min=setup_time,
             )
 
             self.t_total.set_value(f"{est.total:,.2f}", "TL")
@@ -1627,8 +1640,8 @@ class CostTab(QWidget):
             self.t_overhead.set_value(f"{sum(b.total_cost for b in est.breakdown if b.component.value == 'overhead'):,.2f}", "TL")
             self.t_profit.set_value(f"{est.profit_margin:,.2f}", "TL")
             self.t_per_bend.set_value(f"{est.total / max(1, bend_count):,.2f}", "TL")
-            weight_kg = calc.flat_length / 1000.0 * (w_mm / 1000.0) * (t_mm / 1000.0) * 7850.0
-            self.t_per_kg.set_value(f"{est.total / max(1, weight_kg):,.2f}", "TL")
+            weight_kg = (l_mm / 1000.0) * (w_mm / 1000.0) * (t_mm / 1000.0) * material_density(mat)
+            self.t_per_kg.set_value(f"{est.total / max(1e-9, weight_kg):,.2f}", "TL")
 
             self.results_text.setPlainText(self._ozet(est))
 
@@ -2161,16 +2174,27 @@ class TemplatesTab(QWidget):
         from .profiles import create_profile_segments
 
         pencere = self.window()
+        birim = getattr(pencere, "_unit", "mm")
+
+        def mm_deger(v: float) -> float:
+            """Sablon degeri mm'dir; pencere inç modundaysa ince cevirir."""
+            return v if birim == "mm" else v / INCH
+
         if tmpl.category == TemplateCategory.SINGLE_BEND and hasattr(pencere, "bend_tab"):
             tab = pencere.bend_tab
             if degerler.get("material") in MATERIALS:
                 tab.mat.set_current_text(degerler["material"])
             for anahtar, alan in (("thickness", tab.thickness), ("v_die", tab.v_die),
-                                  ("radius", tab.radius), ("angle", tab.angle),
-                                  ("leg_a", tab.leg_a), ("leg_b", tab.leg_b),
-                                  ("length_m", tab.bend_len)):
+                                  ("radius", tab.radius)):
                 if isinstance(degerler.get(anahtar), (int, float)):
-                    alan.set_value(float(degerler[anahtar]))
+                    alan.set_value(mm_deger(float(degerler[anahtar])))
+            for anahtar, alan in (("leg_a", tab.leg_a), ("leg_b", tab.leg_b)):
+                if isinstance(degerler.get(anahtar), (int, float)):
+                    alan.set_value(mm_deger(float(degerler[anahtar])))
+            if isinstance(degerler.get("angle"), (int, float)):
+                tab.angle.set_value(float(degerler["angle"]))
+            if isinstance(degerler.get("length_m"), (int, float)):
+                tab.bend_len.set_value(float(degerler["length_m"]))
             if degerler.get("punch_code") or degerler.get("die_code"):
                 tab.set_tool_codes({"punch": degerler.get("punch_code") or "",
                                     "die": degerler.get("die_code") or "",
@@ -2185,7 +2209,7 @@ class TemplatesTab(QWidget):
             for anahtar, alan in (("thickness", tab.thickness), ("v_die", tab.v_die),
                                   ("radius", tab.radius)):
                 if isinstance(degerler.get(anahtar), (int, float)):
-                    alan.set_value(float(degerler[anahtar]))
+                    alan.set_value(mm_deger(float(degerler[anahtar])))
             params = {k: v for k, v in degerler.items()
                       if isinstance(v, (int, float)) and k not in ("thickness", "v_die", "radius")}
             segs = create_profile_segments(
@@ -2197,9 +2221,11 @@ class TemplatesTab(QWidget):
         if tmpl.category == TemplateCategory.CONE and hasattr(pencere, "cone_tab"):
             tab = pencere.cone_tab
             for anahtar, alan in (("d1", tab.d1), ("d2", tab.d2), ("height", tab.h),
-                                  ("thickness", tab.t), ("pieces", tab.pieces)):
+                                  ("thickness", tab.t)):
                 if isinstance(degerler.get(anahtar), (int, float)):
-                    alan.set_value(float(degerler[anahtar]))
+                    alan.set_value(mm_deger(float(degerler[anahtar])))
+            if isinstance(degerler.get("pieces"), (int, float)):
+                tab.pieces.set_value(float(degerler["pieces"]))
             ic = degerler.get("inner_ref") == "Evet"
             tab.ref.set_current_text("İç ölçü" if ic else "Dış ölçü")
             pencere._select_tab(2)
@@ -2288,6 +2314,7 @@ class TemplatesTab(QWidget):
 class MaterialTab(QWidget):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
+        self._unit = "mm"
         self._build()
 
     def _build(self) -> None:
@@ -2386,6 +2413,21 @@ class MaterialTab(QWidget):
 
         self.material_table.resizeColumnsToContents()
 
+    def _to_mm(self) -> float:
+        return 1.0 if self._unit == "mm" else INCH
+
+    def set_unit(self, unit: str) -> None:
+        if unit == self._unit:
+            return
+        factor = INCH if unit == "mm" else 1.0 / INCH
+        suffix = "mm" if unit == "mm" else "in"
+        for field in (self.comp_thickness, self.comp_width, self.comp_length):
+            value = field.value() * factor
+            field.set_unit(suffix)
+            field.set_decimals(4 if unit != "mm" else field.base_decimals)
+            field.set_value(value)
+        self._unit = unit
+
     def compare_materials(self) -> None:
         from .material_db import get_material_database
         db = get_material_database()
@@ -2396,16 +2438,21 @@ class MaterialTab(QWidget):
             self.compare_text.setPlainText("En az bir malzeme seçin.")
             return
 
-        t = self.comp_thickness.value()
-        w = self.comp_width.value()
-        l = self.comp_length.value()
+        m = self._to_mm()
+        suffix = "mm" if self._unit == "mm" else "in"
+        t = self.comp_thickness.value() * m
+        w = self.comp_width.value() * m
+        l = self.comp_length.value() * m
 
         results = db.material_cost_comparison(selected, t, w, l)
 
-        lines = [f"Kalinlik: {t}mm, Genislik: {w}mm, Uzunluk: {l}mm", ""]
+        lines = [f"Kalinlik: {fmt(self.comp_thickness.value(), 2)} {suffix}, "
+                 f"Genislik: {fmt(self.comp_width.value(), 1)} {suffix}, "
+                 f"Uzunluk: {fmt(self.comp_length.value(), 1)} {suffix}", ""]
         for r in results:
             lines.append(f"{r['grade']} ({r['name']})")
-            lines.append(f"  Fiyat: {r['price_per_kg']:,.2f} TL/kg")
+            ek = " (varsayılan)" if r.get("fallback_price") else ""
+            lines.append(f"  Fiyat: {r['price_per_kg']:,.2f} TL/kg{ek}")
             lines.append(f"  Ağırlık: {r['weight_kg']:.2f} kg")
             lines.append(f"  Maliyet: {r['total_cost']:,.2f} {r['currency']}")
             lines.append("")

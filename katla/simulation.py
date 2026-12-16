@@ -242,8 +242,8 @@ class BendingSimulator:
         self.result = SimulationResult()
         self.result.state = SimulationState.RUNNING
 
-        fps = self.config.fps
-        dt = 1.0 / fps / self.config.speed_multiplier
+        fps = max(1, int(self.config.fps))
+        speed = max(0.01, float(self.config.speed_multiplier))
 
         total_bends = len(self.sequence)
         if total_bends == 0:
@@ -261,7 +261,7 @@ class BendingSimulator:
             * self.bend_length / 1000.0)
         for step in self.sequence:
             bend_time = estimate_bend_time(step.angle, self.thickness, tonnage_t)
-            frames_for_bend = int(bend_time * self.config.fps * self.config.speed_multiplier)
+            frames_for_bend = max(1, int(bend_time * fps / speed))
             total_frames_estimate += frames_for_bend
 
         self.result.total_frames = total_frames_estimate
@@ -269,7 +269,7 @@ class BendingSimulator:
         for bend_idx, step in enumerate(self.sequence):
             self.bend_index = bend_idx
             bend_time = estimate_bend_time(step.angle, self.thickness, tonnage_t)
-            frames_for_bend = int(bend_time * self.config.fps * self.config.speed_multiplier)
+            frames_for_bend = max(1, int(bend_time * fps / speed))
 
             # Ponson pozisyonlari (baslangic -> bitis)
             # Ponson yukaridan asagi iner
@@ -313,7 +313,7 @@ class BendingSimulator:
 
                 frame = SimulationFrame(
                     frame_number=len(self.frames),
-                    time_elapsed=len(self.frames) / (fps * self.config.speed_multiplier),
+                    time_elapsed=len(self.frames) / fps * speed,
                     bend_index=bend_idx,
                     bend_progress=progress,
                     punch_position=(px, py),
@@ -332,7 +332,7 @@ class BendingSimulator:
                     progress_callback(len(self.frames), total_frames_estimate)
 
         self.result.frames = self.frames
-        self.result.total_time = len(self.frames) / (self.config.fps * self.config.speed_multiplier)
+        self.result.total_time = len(self.frames) / fps * speed
         self.result.total_frames = len(self.frames)
         self.result.state = SimulationState.FINISHED
         self.state = SimulationState.FINISHED
@@ -372,7 +372,7 @@ class BendingSimulator:
             if progress > 0:
                 angle_rad = math.radians(step.angle)
                 turn = math.pi - angle_rad
-                r_mid = 3.0 + 1.5  # radius + t/2
+                r_mid = max(0.4, self.radius + self.thickness / 2.0)
                 s = r_mid * math.tan(angle_rad / 2.0)
 
                 arc_start_x = x - math.cos(heading) * s
