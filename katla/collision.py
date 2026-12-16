@@ -502,94 +502,98 @@ def check_sequence_collisions(profile_calc: ProfileCalculation,
         ))
         return report
 
-    # Parca profilleri her adim icin
-    part_polys_per_step = []
     segments = profile_calc.segments
+    bendler = [seg for seg in segments[:-1] if seg.angle > 0]
+    if backgauge_positions is None:
+        # Her büküm için dayama X (kanat boyu - parmak payı 10 mm)
+        backgauge_positions = [max(0.0, seg.length - 10.0) for seg in bendler]
+
+    # Parca profili tüm bükümler için aynıdır; bir kez üretilir.
+    part_polys = part_profile_polygons(profile_calc, radius, thickness)
+    gorulen: set[tuple] = set()
+    kontroller = 0
+
+    def dene(step: int, sonuclar: list[CollisionResult]) -> None:
+        """Kontrolü say ve aynı sonucu yalnızca bir kez rapora ekle."""
+        nonlocal kontroller
+        kontroller += 1
+        for c in sonuclar:
+            imza = (c.collision_type, c.severity, c.description)
+            if imza in gorulen:
+                continue
+            gorulen.add(imza)
+            c.step = step
+            report.collisions.append(c)
+            if c.severity == Severity.ERROR:
+                report.has_errors = True
+            elif c.severity == Severity.WARNING:
+                report.has_warnings = True
 
     x, y = 0.0, 0.0
     heading = 0.0
     bend_idx = 0
 
-    # Her büküm adimi icin parca profili olustur
     for i, seg in enumerate(segments):
-        part_polys = part_profile_polygons(profile_calc, profile_calc.params.get("radius", 3.0),
-                                           profile_calc.params.get("thickness", 3.0))
-        part_polys_per_step.append(part_polys)
-
         if i < len(segments) - 1 and seg.angle > 0:
             angle_rad = math.radians(seg.angle)
             turn = math.pi - angle_rad
 
-            r_mid = max(0.4, profile_calc.params.get("radius", 3.0) +
-                        profile_calc.params.get("thickness", 3.0) / 2.0)
-            s = r_mid * math.tan(math.radians(seg.angle) / 2.0)
+            r_mid = max(0.4, radius + thickness / 2.0)
+            s = r_mid * math.tan(angle_rad / 2.0)
 
             cx = x - math.cos(heading) * s + (-math.sin(heading)) * r_mid
             cy = y - math.sin(heading) * s + (math.cos(heading)) * r_mid
 
             # Ponson pozisyonu (büküm merkezi uzerinde)
             px = cx
-            py = cy + max(0.4, profile_calc.params.get("radius", 3.0) +
-                          profile_calc.params.get("thickness", 3.0) / 2.0) + 50  # 50mm yukari
+            py = cy + r_mid + 50.0  # 50 mm yukari
 
             # Kalip pozisyonu
             dx_die = 0.0
             dy_die = 0.0
 
-            # Her adim icin carpisma kontrol
-            part_polys = part_polys_per_step[-1]
-
             # 1. Ponson - Parca
-            report.collisions.extend(check_punch_part_collision(
-                get_tool(punch_code), part_polys, px, py, 0.0))
+            dene(bend_idx, check_punch_part_collision(
+                punch, part_polys, px, py, 0.0))
 
             # 2. Kalip - Parca
-            report.collisions.extend(check_die_part_collision(
-                get_tool(die_code), part_polys, dx_die, dy_die))
+            dene(bend_idx, check_die_part_collision(
+                die, part_polys, dx_die, dy_die))
 
             # 3. Ponson - Kalip
-            report.collisions.extend(check_punch_die_collision(
-                get_tool(punch_code), get_tool(die_code), px, py, dx_die, dy_die, 0.0))
+            dene(bend_idx, check_punch_die_collision(
+                punch, die, px, py, dx_die, dy_die, 0.0))
 
             # 4. Ust tutucu
             if upper_holder:
-                report.collisions.extend(check_holder_interference(
+                dene(bend_idx, check_holder_interference(
                     upper_holder, [part_polys[0]], px, py + 100))
 
             # 5. Alt tutucu
             if lower_holder:
-                report.collisions.extend(check_holder_interference(
+                dene(bend_idx, check_holder_interference(
                     lower_holder, [part_polys[0]], dx_die, dy_die - 50))
 
             # 6. Makine carpisma
             if machine:
-                report.collisions.extend(check_machine_interference(
+                dene(bend_idx, check_machine_interference(
                     [part_polys[0]], machine))
 
             # 7. Self intersection
-            report.collisions.extend(check_self_intersection(part_polys))
+            dene(bend_idx, check_self_intersection(part_polys))
 
             # 8. Backgauge
-            if backgauge_positions and bend_idx < len(backgauge_positions):
-                report.collisions.extend(check_backgauge_interference(
+            if bend_idx < len(backgauge_positions):
+                dene(bend_idx, check_backgauge_interference(
                     [part_polys[0]], backgauge_positions[bend_idx]))
 
             # Sonraki büküm icin pozisyon guncelle
-            angle_rad = math.radians(seg.angle)
-            turn = math.pi - angle_rad
             x += math.cos(heading) * seg.length
             y += math.sin(heading) * seg.length
             heading += turn
             bend_idx += 1
 
-    # Ozet guncelle
-    for c in report.collisions:
-        if c.severity == Severity.ERROR:
-            report.has_errors = True
-        elif c.severity == Severity.WARNING:
-            report.has_warnings = True
-    report.total_checked = len(report.collisions)
-
+    report.total_checked = kontroller
     return report
 
 

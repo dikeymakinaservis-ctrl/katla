@@ -99,10 +99,12 @@ class TestUi(unittest.TestCase):
         """Birim degisimi tum sekmelere gider ve geri doner."""
         win = MainWindow()
         alanlar = []
-        for tab in win._tabs:
-            if hasattr(tab, "set_unit"):
-                alan = (getattr(tab, "thickness", None) or getattr(tab, "t", None)
-                        or getattr(tab, "comp_thickness", None))
+        birim_sekmeleri = [tab for tab in win._tabs if hasattr(tab, "set_unit")]
+        self.assertEqual(len(birim_sekmeleri), 9)
+        for tab in birim_sekmeleri:
+            alan = (getattr(tab, "thickness", None) or getattr(tab, "t", None)
+                    or getattr(tab, "comp_thickness", None))
+            if alan is not None:
                 alanlar.append((tab, alan))
         self.assertEqual(len(alanlar), 8)
         baslangic = {id(field): field.value() for _, field in alanlar}

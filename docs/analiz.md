@@ -397,3 +397,24 @@ Hepsi ekransız sınama betiğiyle tek tek doğrulandı; kod değiştirilmedi.
   değerlerini içeriyor.
 - **Simülasyon**: Hız çarpanı kare sayısını azaltarak oynatmayı kısaltıyor;
   sac profili seçilen yarıçap ve kalınlığı kullanıyor.
+
+---
+
+## 10. 2026-12-16 P1 düzeltmeleri
+
+§8'deki P1 maddeleri düzeltildi; 107 test geçiyor (`test_p1_fixes.py` yeni).
+
+- **Çarpışma raporu**: Aynı çarpışma türü ve açıklaması artık raporda bir kez
+  görünüyor. Parça profili bir kez üretiliyor. Dayama (backgauge) X konumları
+  verilmediyse her bükümün kanat boyuna göre hesaplanıp kontrol ediliyor.
+  Profil tipi, parametreler, ponsan/kalıp, tutucu ve makine değişince rapor
+  kendiliğinden tazeleniyor.
+- **Birim desteği**: `TemplatesTab` birim değişimine katılıyor. Şablon
+  diyalogları inç modunda mm alanlarını `(in)` başlığı ve inç değeriyle
+  gösteriyor; onayda değer mm'ye çevrilip sekmeye yazılıyor.
+- **Kaydet/Aç**: Malzeme karşılaştırmasındaki seçili nuanslar, şablon
+  sekmesindeki toplu işlem şablonu, CSV girdisi ve işlem günlüğü ile profil
+  sekmesinin ponsan/kalıp seçimi proje dosyasında saklanıyor.
+- **Profil CNC takımları**: Profil sekmesine kendi ponsan ve kalıp seçimi
+  eklendi. CNC ve ESA çıktıları profil sekmesinde seçili takımları kullanıyor;
+  şablon uygulaması da bu takımları yazıyor.
