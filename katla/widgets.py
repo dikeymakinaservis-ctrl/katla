@@ -182,6 +182,20 @@ class ComboField(QWidget):
             self.combo.setCurrentIndex(index)
             self.combo.blockSignals(False)
 
+    def set_items(self, items: list[str]) -> None:
+        """Listeyi tazeler; secili metin yoksa ilk ogeye gecer."""
+        mevcut = self.current_text()
+        self.combo.blockSignals(True)
+        self.combo.clear()
+        self.combo.addItems(items)
+        if items:
+            index = self.combo.findText(mevcut)
+            self.combo.setCurrentIndex(index if index >= 0 else 0)
+        self.combo.blockSignals(False)
+
+    def items(self) -> list[str]:
+        return [self.combo.itemText(i) for i in range(self.combo.count())]
+
 
 class StatTile(QFrame):
     """Buyuk rakam + birim gosteren sonuc kutusu.

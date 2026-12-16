@@ -440,8 +440,8 @@ Hepsi ekransız sınama betiğiyle tek tek doğrulandı; kod değiştirilmedi.
 
 ## 12. 2026-12-16 kalan P2 düzeltmeleri
 
-P2 maddeleri önem sırasına göre düzeltildi; 118 test geçiyor
-(`test_p2_fixes.py` yeni).
+P2 maddeleri önem sırasına göre düzeltildi (o turda 118 test geçiyordu;
+güncel sayı §13'te). `test_p2_fixes.py` yeni.
 
 - **Belge / ekran taşmaları**: İstatistik kutucukları dar pencerede başlığı
   satıra kırıyor ve değer yazı boyutunu kutuya sığacak şekilde küçültüyor.
@@ -456,3 +456,25 @@ P2 maddeleri önem sırasına göre düzeltildi; 118 test geçiyor
   yoksa uyarı veriyor ve sıfır kalınlıkta boş liste dönüyor; `SingleBend`
   V=0 için açık uyarı veriyor; `springback` artık elastisite modülü ve büküm
   açısına göre de değişiyor. Arayüz ve komut satırı uyarıları gösteriyor.
+
+---
+
+## 13. 2026-12-16 malzeme veritabanı ile hesap motoru birleştirildi
+
+122 test geçiyor (`test_material_unified.py` yeni).
+
+- **Tek malzeme kaynağı**: `core.MATERIALS` artık Malzeme veritabanından
+  türeyen salt okunur bir görünüm. Malzeme sekmesinde eklenen nüans kod
+  adıyla tüm sekmelerin malzeme listesine gelir. Düzenlenen çekme/akma
+  dayanımı, elastisite modülü ve yoğunluk büküm, profil, çarpışma,
+  optimizasyon, maliyet ve animasyon hesaplarına geçer. Silinen nüans
+  listelerden çıkar.
+- **Fiyat tek kaynağı**: Maliyet sekmesi ve `estimate_material_cost` kg
+  fiyatını Malzeme veritabanındaki fiyat kaydından okur; Malzeme sekmesinde
+  girilen yeni fiyat maliyet hesabını hemen değiştirir. Yoğunluk da aynı
+  kaynaktan gelir.
+- **Anlık tazeleme**: Malzeme sekmesi değişiklikten sonra tüm sekmelerin
+  malzeme listesini ve hesaplarını tazeler. Şablon diyalogları ve doğrulama
+  yeni malzemeleri kabul eder. Kaydet/aç geri yüklemesi güncel listeyi kullanır.
+- **K atlama katsayısı**: Nüans kaydına `k_offset` alanı eklendi; eski
+  veritabanı dosyalarında kategoriye göre doldurulur.

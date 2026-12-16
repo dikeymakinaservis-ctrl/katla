@@ -11,7 +11,7 @@ from typing import Optional
 from enum import Enum
 import math
 
-from .core import material, ProfileSegment
+from .core import material, material_code, ProfileSegment
 from .profiles import ProfileCalculation, calculate_profile
 from .machine import Machine, get_machine
 from .tooling import Tool, get_tool
@@ -125,17 +125,25 @@ MATERIAL_PRICES = {
 }
 
 
+def material_price(material_name: str, thickness: float = 0.0,
+                   width: float = 0.0) -> float:
+    """Malzeme kg fiyati (TL/kg). Malzeme veritabani fiyati onceliklidir."""
+    code = material_code(material_name)
+    if code:
+        try:
+            from .material_db import get_material_database
+            db = get_material_database()
+            price = db.get_best_price(code, thickness, width) or db.get_best_price(code)
+            if price is not None and price.price > 0:
+                return float(price.price)
+        except Exception:
+            pass
+    return MATERIAL_PRICES.get(material_name, 85.0)
+
+
 def material_density(material_name: str) -> float:
-    """Malzeme yogunlugu (kg/m3). Bilinmeyen malzemede celik."""
-    if "Aluminyum" in material_name:
-        return 2700.0
-    if "Paslanmaz" in material_name:
-        return 7900.0
-    if "Bakir" in material_name:
-        return 8960.0
-    if "Pirinc" in material_name:
-        return 8500.0
-    return 7850.0
+    """Malzeme yogunlugu (kg/m3). Malzeme veritabanindaki yogunluk kullanilir."""
+    return float(material(material_name).get("density", 7.85)) * 1000.0
 
 
 # Makine saatlik maliyetleri (TL/saat)
@@ -166,9 +174,8 @@ def estimate_material_cost(profile_calc: ProfileCalculation,
                            width: float = 1000.0,  # mm
                            length: Optional[float] = None) -> CostBreakdown:
     """Malzeme maliyeti (yalniz sac agirligi; hurda ayri kalemdir)."""
-    mat_price = MATERIAL_PRICES.get(material_name, 85.0)  # TL/kg
-
     t = profile_calc.params.get("thickness", 3.0) if isinstance(profile_calc.params, dict) else 3.0
+    mat_price = material_price(material_name, t, width)  # TL/kg
     flat_len = profile_calc.flat_length if profile_calc.flat_length > 0 else 0.0
 
     if length is None:

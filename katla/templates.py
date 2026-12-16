@@ -14,7 +14,7 @@ import json
 import uuid
 from copy import deepcopy
 
-from .core import ProfileSegment
+from .core import ProfileSegment, material_names
 from .profiles import ProfileCalculation, calculate_profile, create_profile_segments
 from .jobs import Job, JobType, JobStatus, JobStore, get_job_store
 from .cost_estimation import CostEstimate, estimate_total_cost
@@ -171,8 +171,10 @@ class ProjectTemplate:
                             errors.append(f"{param.label}: maksimum {param.max_val}")
                     except ValueError:
                         errors.append(f"{param.label}: sayisal deger bekleniyor")
-                elif param.type == "choice" and val not in param.choices:
-                    errors.append(f"{param.label}: gecersiz secim")
+                elif param.type == "choice":
+                    secenekler = material_names() if param.name == "material" else param.choices
+                    if val not in secenekler:
+                        errors.append(f"{param.label}: gecersiz secim")
         return errors
 
 
