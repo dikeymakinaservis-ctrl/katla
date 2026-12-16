@@ -7,10 +7,22 @@ import sys
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPixmap
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from . import theme
+from .error_log import log_error
 from .main_window import MainWindow
+
+
+def _excepthook(exc_type, exc, tb) -> None:
+    """Yakalanmayan hatayı günlüğe yazar ve kullanıcıya gösterir."""
+    log_error("Beklenmeyen hata", exc)
+    if QApplication.instance() is not None:
+        QMessageBox.critical(
+            None, "Katla hata",
+            f"Beklenmeyen bir hata oluştu.\n{exc}\n"
+            "Ayrıntılar ~/.katla/katla.log dosyasında.")
+    sys.__excepthook__(exc_type, exc, tb)
 
 
 def app_icon() -> QIcon:
@@ -57,6 +69,7 @@ def main() -> int:
     if "--selftest" in sys.argv:
         return selftest()
 
+    sys.excepthook = _excepthook
     app = QApplication(sys.argv)
     app.setApplicationName("Katla")
     app.setApplicationDisplayName("Katla")

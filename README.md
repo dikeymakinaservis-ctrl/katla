@@ -40,17 +40,18 @@ tamamı çevrimdışı, tek bir Python projesi.
   imza alanları; etkin sekmeye göre büküm / profil / koni raporu
 - **mm ↔ inç** birim değiştirme (girdiler ve tüm sonuçlar dönüşür)
 - Projeyi **JSON** olarak kaydet/aç (`Ctrl+S`, `Ctrl+O`)
-- **Çarpışma kontrolü**: ponsan, kalıp, tutucu ve makine çarpışma raporu
+- **Çarpışma kontrolü**: ponsan, kalıp, tutucu ve makine çarpışma raporu ve kesit çizimi
 - **Büküm sırası optimizasyonu**: skor, dayama hareketi, takım değişimi, süre
 - **Maliyet tahmini**: malzeme, makine, işçilik, kurulum, genel gider, kâr
 - **Simülasyon**: adım adım animasyon, kuvvet ve gerilim; duraklat/devam
 - **Şablonlar ve toplu işleme**: hazır şablonlardan proje oluşturma, CSV ile toplu hesap
-- **Malzeme veritabanı**: nüans tablosu, fiyat karşılaştırma, yeni malzeme ekleme
+- **Malzeme veritabanı**: nüans ekleme, düzenleme, silme, fiyat girme ve karşılaştırma
 - **ESA S640 çıktısı**: kurulum föyü, büyük puntolu liste, adımlar CSV'si, düz açınım DXF'i ve `OKU-BENI.txt` içeren USB paketi (`ESA föy`)
 - **Takım kodu eşlemesi**: Katla kodları (ör. `PR-01`, `PR-D24`) tezgahtaki gerçek ponsan/kalıp numaralarına `~/.katla/tool-map.json` ile eşlenir; ESA föyü, büyük puntolu liste, adımlar CSV'si ve DXF bilgi bloğunda bu numaralar yazılır. Eşlemesi olmayan kod olduğu gibi kalır.
 - **Açı öğrenme**: ölçülen büküm açısına göre düzeltme kaydı (`Açı öğren`)
 - **DXF ve CNC aktarımı**: etkin parçanın düz açınımı DXF; büküm programı CNC (Trumpf, Bystronic, Amada, Fanuc, LVD, genel)
 - Koyu, yoğun "mühendislik" arayüzü; sekmeler `Ctrl+1` … `Ctrl+9`
+- Hatalar kullanıcıya Türkçe iletiyle gösterilir ve `~/.katla/katla.log` dosyasına yazılır
 - Aynı hesap motoru **komut satırından** da kullanılabilir
 
 ## Kurulum ve çalıştırma
@@ -165,7 +166,7 @@ seçili ponsan/kalıp/tutucular, çarpışma, optimizasyon, maliyet, simülasyon
 
 ```powershell
 $env:QT_QPA_PLATFORM="offscreen"
-python -m unittest discover -s tests -p "test_*.py" -v   # 110 test
+python -m unittest discover -s tests -p "test_*.py" -v   # 118 test
 ```
 
 Testler: çekirdek matematik, profil/takım/makine veritabanı, DXF, ESA föy,
@@ -188,6 +189,7 @@ katla-py/
 ├─ katla/
 │  ├─ core.py             # malzeme verisi, BA/BD/tonaj, profil, koni (saf fonksiyonlar)
 │  ├─ theme.py            # palet + QSS
+│  ├─ error_log.py        # kullanıcı hatalarını ~/.katla/katla.log dosyasına yazar
 │  ├─ widgets.py          # kart, sayı alanı, sonuç kutusu, uyarı listesi
 │  ├─ preview.py          # QPainter çizimleri (kesit, 3B, profil, koni, tezgah)
 │  ├─ report.py           # PDF iş emri ve serbest metin PDF (QPdfWriter)

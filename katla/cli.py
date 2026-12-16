@@ -54,11 +54,13 @@ def cmd_bend(args: argparse.Namespace) -> int:
     print(f"En küçük kenar   : {fmt(b.min_flange, 1)} mm")
     print(f"En küçük iç R    : {fmt(b.r_min, 2)} mm")
     print(f"Yay geri (tahmin): {fmt(b.springback_deg, 2)}°")
-    print(f"Önerilen V       : {', '.join(fmt(v, 0) for v in recommend_die(b.thickness))} mm")
+    oneri_uyarilari: list[str] = []
+    onerilen = recommend_die(b.thickness, oneri_uyarilari)
+    print(f"Önerilen V       : {', '.join(fmt(v, 0) for v in onerilen)} mm")
 
-    if b.warnings:
+    if b.warnings or oneri_uyarilari:
         print()
-        for w in b.warnings:
+        for w in [*b.warnings, *oneri_uyarilari]:
             print("  ! " + w)
     return 0
 

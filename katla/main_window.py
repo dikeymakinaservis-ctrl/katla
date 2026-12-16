@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 from . import __version__, theme
 from .core import MATERIALS
 from .views import BendTab, ConeTab, ProfileTab, CollisionTab, OptimizerTab, CostTab, SimulationTab, TemplatesTab, MaterialTab
+from .widgets import ElidedLabel
 
 APP_NAME = "Katla"
 APP_SUB = "Abkant pres açınım ve büküm hesaplayıcı"
@@ -90,7 +91,7 @@ class MainWindow(QMainWindow):
         titles.setSpacing(0)
         name = QLabel(APP_NAME)
         name.setStyleSheet("font-size: 19px; font-weight: 800; letter-spacing: 1.6px;")
-        sub = QLabel(APP_SUB)
+        sub = ElidedLabel(APP_SUB, color=theme.TEXT_MUTE)
         sub.setObjectName("mute")
         sub.setStyleSheet("font-size: 11.5px;")
         titles.addWidget(name)
@@ -168,22 +169,25 @@ class MainWindow(QMainWindow):
 
     def _build_tabs(self) -> QHBoxLayout:
         row = QHBoxLayout()
-        row.setSpacing(8)
+        row.setSpacing(6)
         self.tab_buttons: list[QPushButton] = []
-        labels = ["Büküm", "Profil", "Koni", "Çarpışma", "Optimizasyon", "Maliyet", "Simülasyon", "Şablonlar", "Malzemeler"]
+        labels = ["Büküm", "Profil", "Koni", "Çarpışma", "Optimize", "Maliyet", "Animasyon", "Şablon", "Malzeme"]
         icons = ["◜", "⌐", "◔", "⚠", "⚙", "💰", "▶", "📋", "📦"]
         for i, (label, icon) in enumerate(zip(labels, icons)):
-            btn = QPushButton(f"{icon}  {label}")
+            btn = QPushButton(f"{icon} {label}")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _checked=False, idx=i: self._select_tab(idx))
             row.addWidget(btn)
             self.tab_buttons.append(btn)
         row.addStretch(1)
 
-        self.hint_label = QLabel("Hava büküm • K faktörü R/t oranından • Çarpışma kontrolü • Sıra optimizasyonu • Maliyet tahmini")
+        self.hint_label = ElidedLabel(
+            "Hava büküm • K faktörü R/t oranından • Çarpışma kontrolü • Sıra optimizasyonu • Maliyet tahmini",
+            color=theme.TEXT_MUTE, parent=self)
         self.hint_label.setObjectName("mute")
         self.hint_label.setStyleSheet("font-size: 11px;")
-        row.addWidget(self.hint_label)
+        self.hint_label.setToolTip(self.hint_label.text())
+        self.hint_label.hide()
         return row
 
     def _build_footer(self) -> QHBoxLayout:
@@ -516,6 +520,11 @@ class MainWindow(QMainWindow):
             total_deduction=sum(res.deductions), deductions=res.deductions,
             k_factor_used=k, warnings=res.warnings)
 
+    @staticmethod
+    def _log(context: str, exc: BaseException) -> None:
+        from .error_log import log_error
+        log_error(context, exc)
+
     def export_dxf(self) -> None:
         """Etkin parcayi duz acinim DXF olarak yazar."""
         from .dxf_export import (
@@ -540,6 +549,7 @@ class MainWindow(QMainWindow):
             if not save_dxf_file(icerik, path):
                 raise OSError("Dosya yazılamadı: " + path)
         except Exception as exc:  # noqa: BLE001 - kullaniciya goster
+            self._log("DXF", exc)
             QMessageBox.warning(self, "DXF yazılamadı", str(exc))
             return
         self.hint_label.setText(f"DXF: {Path(path).name}")
@@ -576,6 +586,7 @@ class MainWindow(QMainWindow):
             if not program.save(path):
                 raise OSError("Dosya yazılamadı: " + path)
         except Exception as exc:  # noqa: BLE001 - kullaniciya goster
+            self._log("CNC", exc)
             QMessageBox.warning(self, "CNC yazılamadı", str(exc))
             return
         self.hint_label.setText(f"CNC: {Path(path).name}")
@@ -590,6 +601,7 @@ class MainWindow(QMainWindow):
         try:
             self._tabs[self.stack.currentIndex()].export_pdf(path)
         except Exception as exc:  # noqa: BLE001 - kullaniciya goster
+            self._log("PDF", exc)
             QMessageBox.warning(self, "PDF oluşturulamadı", str(exc))
             return
         self.hint_label.setText(f"PDF: {Path(path).name}")
@@ -611,6 +623,7 @@ class MainWindow(QMainWindow):
             from .esa_export import export_job
             pdf_path, dxf_path = export_job(self._esa_job(), folder)
         except Exception as exc:  # noqa: BLE001 - kullanıcıya göster
+            self._log("ESA", exc)
             QMessageBox.warning(self, "ESA çıktısı oluşturulamadı", str(exc))
             return
         self.hint_label.setText(
@@ -689,6 +702,7 @@ class MainWindow(QMainWindow):
             Path(path).write_text(json.dumps(self._state(), indent=2, ensure_ascii=False),
                                   encoding="utf-8")
         except OSError as exc:
+            self._log("Proje kaydet", exc)
             QMessageBox.warning(self, "Kaydedilemedi", str(exc))
             return
         self.hint_label.setText(f"Kaydedildi: {Path(path).name}")
@@ -702,6 +716,7 @@ class MainWindow(QMainWindow):
         try:
             data = json.loads(Path(path).read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
+            self._log("Proje aç", exc)
             QMessageBox.warning(self, "Açılamadı", str(exc))
             return
         if not isinstance(data, dict):

@@ -31,6 +31,7 @@ from .templates import (
     get_template_manager, get_batch_processor,
 )
 from . import report
+from .error_log import log_error
 from .preview import (
     Bend3DView, BendPreview, CollisionPreview, ConePreview, MachineSimView, ProfilePreview,
 )
@@ -620,11 +621,14 @@ class BendTab(QWidget):
 
     def _suggest_die(self) -> None:
         t = self.thickness.value()
-        options = recommend_die(t)
+        uyarilar: list[str] = []
+        options = recommend_die(t, uyarilar)
         if options:
             ideal = min(options, key=lambda v: abs(v - 8 * t))
             self.v_die.set_value(ideal)
             self.refresh()
+        if uyarilar:
+            QMessageBox.information(self, "V kalıbı önerisi", "\n".join(uyarilar))
 
     # ------------------------------------------------------------------
     def _unit_factor(self) -> float:
@@ -691,10 +695,16 @@ class BendTab(QWidget):
         self.s_spring.set_value(fmt(bend.springback_deg, 2), "°")
 
         t_mm = self.thickness.value() * self._to_mm()
-        options = recommend_die(t_mm)
+        uyarilar: list[str] = []
+        options = recommend_die(t_mm, uyarilar)
         if options:
-            self.die_hint.setText(
-                "Önerilen V: " + ", ".join(fmt(v * k, 0) for v in options) + f" {suffix}")
+            metin = ("Önerilen V: "
+                     + ", ".join(fmt(v * k, 0) for v in options) + f" {suffix}")
+            if uyarilar:
+                metin += " · " + uyarilar[0]
+            self.die_hint.setText(metin)
+        elif uyarilar:
+            self.die_hint.setText(uyarilar[0])
 
         self.warns.set_warnings(bend.warnings)
         self.warn_card.setVisible(bool(bend.warnings))
@@ -1286,6 +1296,7 @@ class CollisionTab(QWidget):
             self.results_text.setPlainText("\n".join(lines))
 
         except Exception as e:
+            log_error("Çarpışma", e)
             self.preview.set_scene(None)
             self.results_text.setPlainText(f"Hata: {e}")
 
@@ -1454,7 +1465,7 @@ class OptimizerTab(QWidget):
 
         stats = QGridLayout()
         stats.setSpacing(12)
-        self.t_score = StatTile("OPTİMİZASYON SKORU", "/100", theme.OK)
+        self.t_score = StatTile("OPT SKORU", "/100", theme.OK)
         self.t_bg_moves = StatTile("BACKGAUGE HAREKET", "adet", theme.ACCENT)
         self.t_tool_changes = StatTile("TAKIM DEĞİŞİMİ", "adet", theme.VIOLET)
         self.t_time = StatTile("TAHMİNİ SÜRE", "sn", theme.TEXT_DIM)
@@ -1566,6 +1577,7 @@ class OptimizerTab(QWidget):
             self.results_text.setPlainText("\n".join(lines))
 
         except Exception as e:
+            log_error("Optimizasyon", e)
             self.results_text.setPlainText(f"Hata: {e}")
 
     def export_pdf(self, path: str) -> None:
@@ -1774,6 +1786,7 @@ class CostTab(QWidget):
             self.results_text.setPlainText(self._ozet(est))
 
         except Exception as e:
+            log_error("Maliyet", e)
             self.results_text.setPlainText(f"Hata: {e}")
 
     def _ozet(self, est) -> str:
@@ -2008,6 +2021,7 @@ class SimulationTab(QWidget):
             self.timer.start(interval)
 
         except Exception as e:
+            log_error("Simülasyon", e)
             self.t_frame.set_value("Hata", "")
             self.t_time.set_value("-", "")
             QMessageBox.warning(self, "Simülasyon başlatılamadı", str(e))

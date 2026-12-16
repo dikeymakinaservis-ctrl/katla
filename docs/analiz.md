@@ -256,7 +256,8 @@ Katla'da eksik olanlar:
 
 ## 7. 2026-12-15 düzeltme turu
 
-Aşağıdaki maddeler bu turda kapatıldı (84 test geçiyor):
+Aşağıdaki maddeler bu turda kapatıldı (o tarihte 84 test geçiyordu; güncel
+sayı §12'de):
 
 - "V kalıbı öner" düğmesi: kaldırılan `die_combo` alanı silindi; düğme V değerini önerip yeniliyor.
 - PDF: 9 sekmenin tamamında `export_pdf` var. Çarpışma, Optimizasyon, Maliyet,
@@ -434,3 +435,24 @@ Hepsi ekransız sınama betiğiyle tek tek doğrulandı; kod değiştirilmedi.
 - **Çarpışma raporu çizimi**: Çarpışma sekmesine kesit çizimi eklendi. Parça
   profili, ponsan, kalıp, tutucu, dayama parmakları, makine boğazı ve çarpışma
   işaretleri çiziliyor. Hata ve uyarı sayıları çizimde görünüyor.
+
+---
+
+## 12. 2026-12-16 kalan P2 düzeltmeleri
+
+P2 maddeleri önem sırasına göre düzeltildi; 118 test geçiyor
+(`test_p2_fixes.py` yeni).
+
+- **Belge / ekran taşmaları**: İstatistik kutucukları dar pencerede başlığı
+  satıra kırıyor ve değer yazı boyutunu kutuya sığacak şekilde küçültüyor.
+  Birim yazıları (`adet`, `kare/sn`) ve Müşteri/üzun başlıklar artık kırpılmıyor.
+  Sekme düğmeleri ve üst başlık 1180 px en küçük pencerede sığıyor; uzun
+  başlık ve ipucu metinleri `...` ile kısalıyor. README ve analiz belgesindeki
+  test sayıları güncellendi.
+- **Hata yönetimi**: `katla/error_log.py` eklendi. Arayüzdeki hatalar Türkçe
+  iletiyle gösteriliyor ve `~/.katla/katla.log` dosyasına zaman damgası ve iz
+  yığınıyla yazılıyor; yakalanmayan hatalar için genel hata yakalayıcı eklendi.
+- **Kalan hesap eksikleri**: `recommend_die` 6t–10t aralığında standart V
+  yoksa uyarı veriyor ve sıfır kalınlıkta boş liste dönüyor; `SingleBend`
+  V=0 için açık uyarı veriyor; `springback` artık elastisite modülü ve büküm
+  açısına göre de değişiyor. Arayüz ve komut satırı uyarıları gösteriyor.

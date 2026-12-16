@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QFont, QIntValidator
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIntValidator, QPainter
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QVBoxLayout, QWidget,
 )
@@ -30,6 +30,34 @@ class Card(QFrame):
     def __init__(self, parent: QWidget | None = None, high: bool = False):
         super().__init__(parent)
         self.setObjectName("cardHi" if high else "card")
+
+
+class ElidedLabel(QLabel):
+    """Uzun metni genislige gore "..." ile keser; tam metin ipucunda durur."""
+
+    def __init__(self, text: str = "", color: str | None = None,
+                 parent: QWidget | None = None):
+        super().__init__(text, parent)
+        self._tam_metin = text
+        self._renk = QColor(color) if color else None
+        self.setToolTip(text)
+
+    def setText(self, text: str) -> None:
+        self._tam_metin = text
+        self.setToolTip(text)
+        super().setText(text)
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        p.setFont(self.font())
+        renk = self._renk or self.palette().color(self.foregroundRole())
+        p.setPen(renk)
+        metin = self.fontMetrics().elidedText(
+            self._tam_metin, Qt.TextElideMode.ElideRight, max(0, self.width()))
+        p.drawText(self.rect(), int(self.alignment()), metin)
+        p.end()
 
 
 class SectionLabel(QLabel):
@@ -71,7 +99,9 @@ class Field(QWidget):
 
         self.unit = QLabel(unit)
         self.unit.setObjectName("mute")
-        self.unit.setFixedWidth(34)
+        self.unit.setMinimumWidth(34)
+        self.unit.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.unit.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
         self.unit.setFont(theme.ui_font(9))
 
         row.addWidget(self.edit, 1)
@@ -154,13 +184,21 @@ class ComboField(QWidget):
 
 
 class StatTile(QFrame):
-    """Buyuk rakam + birim gosteren sonuc kutusu."""
+    """Buyuk rakam + birim gosteren sonuc kutusu.
+
+    Birim baslik satirinda yazilir; dar pencerede baslik kirlar, deger yazi
+    boyutu kutuya sigacak sekilde kucultulur. Boylece metin tasmaz.
+    """
 
     def __init__(self, title: str, unit: str = "", accent: str = theme.ACCENT,
                  big: bool = True, parent: QWidget | None = None):
         super().__init__(parent)
         self.setObjectName("cardHi")
         self._accent = accent
+        self._big = big
+        self._base_px = 26 if big else 17
+        self._baslik = title
+        self._birim = unit
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 12, 16, 12)
@@ -168,34 +206,55 @@ class StatTile(QFrame):
 
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
-        self.title = QLabel(title)
+        self.title = QLabel(self._tam_baslik())
         self.title.setObjectName("caption")
-        top.addWidget(self.title)
-        top.addStretch(1)
+        self.title.setWordWrap(True)
+        self.title.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        top.addWidget(self.title, 1)
         self.dot = QLabel("●")
         self.dot.setStyleSheet(f"color: {accent}; font-size: 9px;")
-        top.addWidget(self.dot)
-        layout.addLayout(top)
+        self.dot.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        top.addWidget(self.dot, 0)
+        layout.addLayout(top, 0)
 
-        value_row = QHBoxLayout()
-        value_row.setContentsMargins(0, 0, 0, 0)
-        value_row.setSpacing(6)
         self.value = QLabel("–")
         self.value.setObjectName("stat" if big else "statDim")
         self.value.setFont(theme.mono_font(19 if big else 13, 700))
+        self.value.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        layout.addWidget(self.value, 1)
+        # Geriye uyumluluk icin birim etiketi nesnesi korunur; gorunmez.
         self.unit = QLabel(unit)
         self.unit.setObjectName("mute")
         self.unit.setFont(theme.ui_font(9))
-        self.unit.setAlignment(Qt.AlignmentFlag.AlignBottom)
-        value_row.addWidget(self.value, 0)
-        value_row.addWidget(self.unit, 0)
-        value_row.addStretch(1)
-        layout.addLayout(value_row)
+        self.unit.hide()
+
+    def _tam_baslik(self) -> str:
+        return f"{self._baslik} · {self._birim}" if self._birim else self._baslik
+
+    def _fit_value(self) -> None:
+        """Deger etiketini mevcut genislige sigacak sekilde olcekler."""
+        if not hasattr(self, "value"):
+            return
+        genislik = max(10, self.width() - 34)
+        font = QFont(self.value.font())
+        font.setPixelSize(self._base_px)
+        gerekli = max(1, QFontMetrics(font).horizontalAdvance(self.value.text()))
+        px = self._base_px
+        if gerekli > genislik:
+            px = max(9, int(self._base_px * genislik / gerekli))
+        self.value.setStyleSheet(f"font-size: {px}px;")
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._fit_value()
 
     def set_value(self, text: str, unit: str | None = None) -> None:
         self.value.setText(text)
         if unit is not None:
+            self._birim = unit
             self.unit.setText(unit)
+            self.title.setText(self._tam_baslik())
+        self._fit_value()
 
 
 class WarnBox(QWidget):
