@@ -809,3 +809,152 @@ class ConePreview(_Canvas):
         p.drawText(QRectF(right_cx - 60, top - 20, 120, 14),
                    Qt.AlignmentFlag.AlignCenter, f"Ø{fmt(res.d_small_neutral * self._unit_factor, 0)}")
         p.end()
+
+
+class CollisionPreview(_Canvas):
+    """Çarpışma raporu çizimi: parça, ponsan, kalıp, dayama ve işaretler."""
+
+    _ETIKET = {
+        "punch_part": "P-Ar",
+        "die_part": "K-Ar",
+        "punch_die": "P-K",
+        "punch_holder": "P-Tut",
+        "die_holder": "K-Tut",
+        "part_machine": "Mak",
+        "part_backgauge": "Dayama",
+        "self_intersection": "Kendi",
+    }
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        self._scene: dict | None = None
+        self.setMinimumHeight(240)
+
+    def set_scene(self, scene: dict | None) -> None:
+        self._scene = scene
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = self._begin()
+        self._grid(p)
+        s = self._scene
+        if not s or not s.get("part_outer"):
+            self._empty(p, "Çarpışma kontrolü sonucu burada çizilecek")
+            p.end()
+            return
+
+        anahtarlar = ("part_outer", "part_inner", "die", "punch",
+                      "upper_holder", "lower_holder")
+        pts: list[tuple[float, float]] = []
+        for key in anahtarlar:
+            pts.extend(s.get(key) or [])
+        for x in s.get("backgauges") or []:
+            pts.extend([(x - 6, -22), (x + 6, 22)])
+        makine = s.get("machine")
+        if makine:
+            pts.extend([(0.0, 0.0), (makine["throat_depth"], 0.0),
+                        (makine["throat_depth"], makine["daylight"])])
+        for x, y, _sev, _tur in s.get("markers") or []:
+            pts.append((x, y))
+        if not pts:
+            self._empty(p, "Çizilecek geometri yok")
+            p.end()
+            return
+
+        xs = [q[0] for q in pts]
+        ys = [q[1] for q in pts]
+        min_x, max_x = min(xs), max(xs)
+        min_y, max_y = min(ys), max(ys)
+        span_x = max(1.0, max_x - min_x)
+        span_y = max(1.0, max_y - min_y)
+        scale = min((self.width() - 36) / span_x,
+                    max(40.0, self.height() - 90) / span_y)
+        scale = max(0.02, min(scale, 30.0))
+        ox = (self.width() - span_x * scale) / 2 - min_x * scale
+        oy = 44 + (max(40.0, self.height() - 90) - span_y * scale) / 2 + max_y * scale
+
+        def ekran(q: tuple[float, float]) -> QPointF:
+            return QPointF(ox + q[0] * scale, oy - q[1] * scale)
+
+        def cizgi(poly: list[tuple[float, float]]) -> QPolygonF:
+            return QPolygonF([ekran(q) for q in poly])
+
+        # Makine gövdesi / boğazı
+        if makine:
+            p.setPen(QPen(QColor(theme.BORDER), 1.5, Qt.PenStyle.DashLine))
+            p.drawLine(ekran((min_x, 0.0)), ekran((max_x, 0.0)))
+            p.drawLine(ekran((makine["throat_depth"], 0.0)),
+                       ekran((makine["throat_depth"], makine["daylight"])))
+            p.setFont(theme.mono_font(7, 600))
+            p.setPen(QColor(theme.TEXT_MUTE))
+            nokta = ekran((makine["throat_depth"], makine["daylight"]))
+            p.drawText(QPointF(nokta.x() + 4, nokta.y() + 12),
+                       f"Boğaz {fmt(makine['throat_depth'], 0)} mm")
+
+        # Kalıp
+        if s.get("die"):
+            p.setBrush(QBrush(QColor("#26313E")))
+            p.setPen(QPen(QColor(theme.BORDER), 1.5))
+            p.drawPolygon(cizgi(s["die"]))
+
+        # Tutucular
+        if s.get("upper_holder"):
+            p.setBrush(QBrush(QColor("#1B2733")))
+            p.setPen(QPen(QColor(theme.TEXT_MUTE), 1.2))
+            p.drawPolygon(cizgi(s["upper_holder"]))
+        if s.get("lower_holder"):
+            p.setBrush(QBrush(QColor("#1B2733")))
+            p.setPen(QPen(QColor(theme.TEXT_MUTE), 1.2))
+            p.drawPolygon(cizgi(s["lower_holder"]))
+
+        # Dayama parmakları
+        for x in s.get("backgauges") or []:
+            p.setBrush(QBrush(QColor(theme.WARN)))
+            p.setPen(QPen(QColor(theme.WARN), 1))
+            p.drawPolygon(cizgi([(x - 5, -18), (x + 5, -18), (x + 5, 18), (x - 5, 18)]))
+
+        # Parça kesiti (dış + iç profil arası dolgu)
+        dis = s.get("part_outer") or []
+        ic = s.get("part_inner") or []
+        if dis and ic and len(dis) == len(ic):
+            serit = list(dis) + list(reversed(ic))
+            dolgu = QColor(theme.ACCENT)
+            dolgu.setAlpha(55)
+            p.setBrush(QBrush(dolgu))
+            p.setPen(QPen(QColor(theme.ACCENT), 1.8))
+            p.drawPolygon(cizgi(serit))
+        elif dis:
+            p.setPen(QPen(QColor(theme.ACCENT), 2.0))
+            p.drawPolyline(cizgi(dis))
+
+        # Ponsan
+        if s.get("punch"):
+            p.setBrush(QBrush(QColor("#33465A")))
+            p.setPen(QPen(QColor(theme.TEXT_DIM), 1.5))
+            p.drawPolygon(cizgi(s["punch"]))
+
+        # Çarpışma işaretleri
+        for x, y, sev, tur in s.get("markers") or []:
+            q = ekran((x, y))
+            renk = QColor(theme.DANGER if sev == "error" else theme.WARN)
+            p.setBrush(QBrush(renk))
+            p.setPen(QPen(QColor("#0A121B"), 1.5))
+            p.drawEllipse(q, 6.0, 6.0)
+            p.setFont(theme.mono_font(7, 700))
+            p.setPen(renk)
+            etiket = self._ETIKET.get(tur, tur)
+            p.drawText(QPointF(q.x() + 9, q.y() - 6), etiket)
+
+        # Üst bilgi
+        p.setFont(theme.mono_font(8, 700))
+        p.setPen(QColor(theme.TEXT))
+        p.drawText(12, 18, f"Ponsan: {s.get('punch_code', '')}  ·  Kalıp: {s.get('die_code', '')}")
+        hata = s.get("errors", 0)
+        uyari = s.get("warnings", 0)
+        p.setPen(QColor(theme.DANGER if hata else (theme.WARN if uyari else theme.OK)))
+        p.drawText(12, 34, f"Hata: {hata}  ·  Uyarı: {uyari}  ·  Büküm: {s.get('bends', 0)}")
+        p.setFont(theme.mono_font(7, 600))
+        p.setPen(QColor(theme.TEXT_MUTE))
+        p.drawText(QRectF(self.width() - 120, 10, 108, 16),
+                   Qt.AlignmentFlag.AlignRight, "Çarpışma kesiti")
+        p.end()
