@@ -199,13 +199,13 @@ def tab_button_style(active: bool) -> str:
     if active:
         return (
             f"QPushButton {{ background: {CARD_HI}; color: {TEXT}; border: 1px solid {BORDER};"
-            f" border-bottom: 2px solid {ACCENT}; border-radius: 9px; padding: 8px 18px;"
-            f" font-weight: 600; }}"
+            f" border-bottom: 2px solid {ACCENT}; border-radius: 9px; padding: 8px 10px;"
+            f" font-size: 12px; font-weight: 600; }}"
         )
     return (
         f"QPushButton {{ background: transparent; color: {TEXT_DIM}; border: 1px solid transparent;"
-        f" border-bottom: 2px solid transparent; border-radius: 9px; padding: 8px 18px;"
-        f" font-weight: 500; }}"
+        f" border-bottom: 2px solid transparent; border-radius: 9px; padding: 8px 10px;"
+        f" font-size: 12px; font-weight: 500; }}"
         f"QPushButton:hover {{ color: {TEXT}; background: {CARD}; }}"
     )
 

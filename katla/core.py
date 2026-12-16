@@ -108,22 +108,39 @@ def min_inside_radius(v_die: float) -> float:
     return 0.16 * v_die
 
 
-def recommend_die(thickness: float) -> list[float]:
-    """Kalinliga gore uygun V kaliplari: 6t .. 10t araligi, ideali 8t."""
+def recommend_die(thickness: float, warnings: list[str] | None = None) -> list[float]:
+    """Kalinliga gore uygun V kaliplari: 6t .. 10t araligi, ideali 8t.
+
+    Uygun standart V yoksa en yakinini dondurur ve uyarıyı ``warnings``
+    listesine ekler. Kalinlik pozitif olmali.
+    """
+    if thickness <= 0:
+        if warnings is not None:
+            warnings.append("Kalınlık sıfırdan büyük olmalı.")
+        return []
     low, ideal, high = 6 * thickness, 8 * thickness, 10 * thickness
     in_range = [v for v in STANDARD_V if low <= v <= high]
     if in_range:
         return in_range
     nearest = min(STANDARD_V, key=lambda v: abs(v - ideal))
+    if warnings is not None:
+        warnings.append(
+            f"Kalınlık {thickness:g} mm için 6t–10t aralığında standart V yok; "
+            f"en yakın V {nearest:g} mm önerilir.")
     return [nearest]
 
 
 def springback(angle_deg: float, radius: float, thickness: float, mat: dict) -> float:
-    """Yay geri (springback) tahmini, derece."""
-    if thickness <= 0:
+    """Yay geri (springback) tahmini, derece.
+
+    R/t oranı, çekme dayanımı, elastisite modülü ve büküm açısına göre değişir.
+    """
+    if thickness <= 0 or angle_deg <= 0 or radius < 0:
         return 0.0
     ratio = max(0.05, radius / thickness)
-    return 1.2 * math.sqrt(ratio) * (mat.get("sigma_b", 400) / 450.0)
+    e_mod = max(50.0, float(mat.get("e_mod", 210.0)))
+    return (1.2 * math.sqrt(ratio) * (mat.get("sigma_b", 400) / 450.0)
+            * (angle_deg / 90.0) * (210.0 / e_mod))
 
 
 # ---------------------------------------------------------------------------
@@ -174,10 +191,13 @@ class SingleBend:
         w: list[str] = []
         if t <= 0:
             w.append("Kalınlık sıfırdan büyük olmalı.")
-        if v < 6 * t:
-            w.append(f"V kalıp çok dar: V ≥ 6·t önerilir (en az {6 * t:.1f} mm).")
-        if v > 10 * t and t > 0:
-            w.append(f"V kalıp çok geniş: V ≤ 10·t önerilir (en fazla {10 * t:.1f} mm).")
+        if v <= 0:
+            w.append("V kalıp sıfırdan büyük olmalı.")
+        elif t > 0:
+            if v < 6 * t:
+                w.append(f"V kalıp çok dar: V ≥ 6·t önerilir (en az {6 * t:.1f} mm).")
+            if v > 10 * t:
+                w.append(f"V kalıp çok geniş: V ≤ 10·t önerilir (en fazla {10 * t:.1f} mm).")
         if r + 0.01 < self.r_min:
             w.append(f"İç yarıçap hava büküm için çok küçük: en az {self.r_min:.2f} mm.")
         if min(self.leg_a, self.leg_b) + 0.01 < self.min_flange:
