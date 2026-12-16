@@ -755,6 +755,9 @@ class ProfileTab(QWidget):
         self.radius = Field("İç yarıçap (R)", "mm", 2.0, 2)
         setup_body.addWidget(FieldRow(self.thickness, self.v_die))
         setup_body.addWidget(self.radius)
+        self.punch = ComboField("Ponsan", [t.code for t in get_tools_by_type(ToolType.PUNCH)])
+        self.die = ComboField("Kalıp", [t.code for t in get_tools_by_type(ToolType.DIE)])
+        setup_body.addWidget(FieldRow(self.punch, self.die))
         setup_body.addStretch(1)
         left.addWidget(setup_card, 0)
 
@@ -892,6 +895,28 @@ class ProfileTab(QWidget):
 
     def _to_mm(self) -> float:
         return 1.0 if self._unit == "mm" else INCH
+
+    def selected_tool_codes(self) -> tuple[str, str]:
+        """Profil sekmesinde secili ponsan ve kalip kodlarini dondurur."""
+        return self.punch.current_text(), self.die.current_text()
+
+    def tool_state(self) -> dict:
+        """Secili takimlarin kodlarini dondurur (proje kaydi icin)."""
+        return {
+            "punch": self.punch.current_text(),
+            "die": self.die.current_text(),
+            "upper_holder": "",
+            "lower_holder": "",
+        }
+
+    def set_tool_codes(self, codes: dict) -> None:
+        """Kayitli takim kodlarini combo alanlarina yazar."""
+        if not isinstance(codes, dict):
+            return
+        for anahtar, combo in (("punch", self.punch), ("die", self.die)):
+            deger = codes.get(anahtar)
+            if deger:
+                combo.set_current_text(str(deger))
 
     def segments(self) -> list[ProfileSegment]:
         """Kenarlari mm'ye cevirip dondurur (hesap her zaman mm)."""
@@ -1161,10 +1186,15 @@ class CollisionTab(QWidget):
         for field in (self.thickness, self.v_die, self.radius):
             field.valueChanged.connect(lambda _v: self.refresh())
         self.mat.currentIndexChanged.connect(lambda _i: self.refresh())
+        for combo in (self.profile_type, self.punch, self.die, self.machine,
+                      self.upper_holder, self.lower_holder):
+            combo.currentIndexChanged.connect(lambda _i: self.refresh())
 
     def _update_param_fields(self) -> None:
         self.param_fields = _fill_profile_params(
             self.params_container, self.profile_type.current_text(), self._unit)
+        for field in self.param_fields.values():
+            field.valueChanged.connect(lambda _v: self.refresh())
 
     def refresh(self) -> None:
         self.check_collisions()
@@ -2031,7 +2061,13 @@ class SimulationTab(QWidget):
 class TemplatesTab(QWidget):
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
+        self._unit = "mm"
         self._build()
+
+    def set_unit(self, unit: str) -> None:
+        """Şablon diyaloglarındaki mm alanlarını seçili birimde gösterir."""
+        if unit in ("mm", "inç"):
+            self._unit = unit
 
     def _build(self) -> None:
         root = QHBoxLayout(self)
@@ -2141,7 +2177,18 @@ class TemplatesTab(QWidget):
                 layout.addWidget(QLabel(param.label))
             else:
                 ondalik = 0 if param.type == "int" else 2
-                w = Field(param.label, "", float(param.default), ondalik)
+                etiket = param.label
+                birim = ""
+                deger = float(param.default)
+                if "(mm)" in etiket.lower():
+                    if self._unit == "mm":
+                        birim = "mm"
+                    else:
+                        etiket = etiket.replace("(mm)", "(in)").replace("(MM)", "(in)")
+                        birim = "in"
+                        deger = deger / INCH
+                        ondalik = 4
+                w = Field(etiket, birim, deger, ondalik)
             alanlar[param.name] = (param, w)
             layout.addWidget(w)
         dugmeler = QHBoxLayout()
@@ -2166,7 +2213,10 @@ class TemplatesTab(QWidget):
             elif param.type == "int":
                 degerler[name] = int(w.value())
             else:
-                degerler[name] = w.value()
+                deger = float(w.value())
+                if "(mm)" in param.label.lower() and self._unit != "mm":
+                    deger *= INCH
+                degerler[name] = deger
         return degerler
 
     def _sablona_uygula(self, tmpl: ProjectTemplate, degerler: dict) -> str:
@@ -2212,6 +2262,9 @@ class TemplatesTab(QWidget):
                     alan.set_value(mm_deger(float(degerler[anahtar])))
             params = {k: v for k, v in degerler.items()
                       if isinstance(v, (int, float)) and k not in ("thickness", "v_die", "radius")}
+            if degerler.get("punch_code") or degerler.get("die_code"):
+                tab.set_tool_codes({"punch": degerler.get("punch_code") or "",
+                                    "die": degerler.get("die_code") or ""})
             segs = create_profile_segments(
                 tmpl.defaults.get("profile_type", "u_channel"), params)
             if segs:
@@ -2427,6 +2480,18 @@ class MaterialTab(QWidget):
             field.set_decimals(4 if unit != "mm" else field.base_decimals)
             field.set_value(value)
         self._unit = unit
+
+    def selected_grades(self) -> list[str]:
+        """Karşılaştırma listesinde seçili malzeme kodlarını döndürür."""
+        return [self.comp_grades.item(i).text() for i in range(self.comp_grades.count())
+                if self.comp_grades.item(i).isSelected()]
+
+    def set_selected_grades(self, grades: list[str]) -> None:
+        """Kayıtlı malzeme seçimini geri yükler."""
+        secili = set(str(g) for g in (grades or []))
+        for i in range(self.comp_grades.count()):
+            item = self.comp_grades.item(i)
+            item.setSelected(item.text() in secili)
 
     def compare_materials(self) -> None:
         from .material_db import get_material_database

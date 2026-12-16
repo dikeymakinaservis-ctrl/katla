@@ -270,6 +270,7 @@ class MainWindow(QMainWindow):
                     {"length": row.length.value(), "angle": row.angle.value()}
                     for row in prof._rows
                 ],
+                "tools": prof.tool_state(),
             },
             "cone": {
                 "d1": cone.d1.value(),
@@ -311,11 +312,17 @@ class MainWindow(QMainWindow):
                 "fps": sim.fps.value(),
                 "speed": sim.speed.value(),
             },
-            "templates": {"template": self.templates_tab.secili_sablon()},
+            "templates": {
+                "template": self.templates_tab.secili_sablon(),
+                "batch_template": self.templates_tab.batch_template.current_text(),
+                "csv_input": self.templates_tab.csv_input.toPlainText(),
+                "batch_log": self.templates_tab.batch_log.toPlainText(),
+            },
             "materials": {
                 "thickness": self.material_tab.comp_thickness.value(),
                 "width": self.material_tab.comp_width.value(),
                 "length": self.material_tab.comp_length.value(),
+                "selected_grades": self.material_tab.selected_grades(),
             },
         }
 
@@ -373,6 +380,7 @@ class MainWindow(QMainWindow):
             for row, seg in zip(prof._rows, segments):
                 row.length.set_value(float(seg.get("length", 40)))
                 row.angle.set_value(float(seg.get("angle", 90)))
+        prof.set_tool_codes(p.get("tools") or {})
 
         cone = self.cone_tab
         c = data.get("cone", {})
@@ -448,6 +456,13 @@ class MainWindow(QMainWindow):
         t_data = data.get("templates") or {}
         if t_data.get("template"):
             self.templates_tab.sablon_sec(t_data["template"])
+        if t_data.get("batch_template"):
+            self.templates_tab.batch_template.set_current_text(
+                str(t_data["batch_template"]))
+        if "csv_input" in t_data:
+            self.templates_tab.csv_input.setPlainText(str(t_data.get("csv_input") or ""))
+        if "batch_log" in t_data:
+            self.templates_tab.batch_log.setPlainText(str(t_data.get("batch_log") or ""))
 
         m_data = data.get("materials") or {}
         for alan_adi, field in (("thickness", self.material_tab.comp_thickness),
@@ -455,6 +470,9 @@ class MainWindow(QMainWindow):
                                 ("length", self.material_tab.comp_length)):
             if isinstance(m_data.get(alan_adi), (int, float)):
                 field.set_value(float(m_data[alan_adi]))
+        if m_data.get("selected_grades") is not None:
+            self.material_tab.set_selected_grades(
+                [str(g) for g in m_data.get("selected_grades") or []])
 
         for tab in self._tabs:
             if hasattr(tab, "refresh"):
@@ -548,7 +566,10 @@ class MainWindow(QMainWindow):
         try:
             segs, mat, t, r, v = self._etkin_parca()
             calc = self._profil_hesabi(segs, mat, t, r, v)
-            punch, die = self.bend_tab.selected_tool_codes()
+            if self.stack.currentIndex() == 1:
+                punch, die = self.profile_tab.selected_tool_codes()
+            else:
+                punch, die = self.bend_tab.selected_tool_codes()
             adet = max(1, len(calc.segments))
             seq = optimize_bend_sequence(calc, [punch] * adet, [die] * adet)
             program = export_cnc(seq.steps, calc, CNCFormat(secim), punch, die)
@@ -638,6 +659,7 @@ class MainWindow(QMainWindow):
         if self.stack.currentIndex() == 1:
             prof = self.profile_tab
             pm = prof._to_mm()
+            punch, die = prof.selected_tool_codes()
             segs = [(s.length, s.angle) for s in prof.segments()]
             job = build_job(segs, prof.mat.current_text(),
                             prof.thickness.value() * pm,
