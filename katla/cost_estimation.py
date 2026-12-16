@@ -125,6 +125,19 @@ MATERIAL_PRICES = {
 }
 
 
+def material_density(material_name: str) -> float:
+    """Malzeme yogunlugu (kg/m3). Bilinmeyen malzemede celik."""
+    if "Aluminyum" in material_name:
+        return 2700.0
+    if "Paslanmaz" in material_name:
+        return 7900.0
+    if "Bakir" in material_name:
+        return 8960.0
+    if "Pirinc" in material_name:
+        return 8500.0
+    return 7850.0
+
+
 # Makine saatlik maliyetleri (TL/saat)
 MACHINE_HOURLY_RATES = {
     "Generic 100t/3100": 400.0,
@@ -152,7 +165,7 @@ def estimate_material_cost(profile_calc: ProfileCalculation,
                            material_name: str,
                            width: float = 1000.0,  # mm
                            length: Optional[float] = None) -> CostBreakdown:
-    """Malzeme maliyeti."""
+    """Malzeme maliyeti (yalniz sac agirligi; hurda ayri kalemdir)."""
     mat_price = MATERIAL_PRICES.get(material_name, 85.0)  # TL/kg
 
     t = profile_calc.params.get("thickness", 3.0) if isinstance(profile_calc.params, dict) else 3.0
@@ -161,33 +174,15 @@ def estimate_material_cost(profile_calc: ProfileCalculation,
     if length is None:
         length = flat_len
 
-    # Alan (m^2) * kalinlik (m) * yukseklik (kg/m^3) = kg
-    # Celik yuksekligi ~7850 kg/m^3
-    density = 7850.0  # kg/m^3
-    if "Aluminyum" in material_name:
-        density = 2700.0
-    elif "Paslanmaz" in material_name:
-        density = 7900.0
-    elif "Aluminyum" in material_name:
-        density = 2700.0
-    elif "Bakir" in material_name:
-        density = 8960.0
-    elif "Pirinc" in material_name:
-        density = 8500.0
-
+    density = material_density(material_name)
     area_m2 = (length / 1000.0) * (width / 1000.0)
     volume_m3 = area_m2 * (t / 1000.0)
     weight_kg = volume_m3 * density
-
-    # Hurda payi ekle
-    scrap_rate = 0.05
-    weight_with_scrap = weight_kg * (1 + scrap_rate)
-
-    cost = weight_with_scrap * mat_price
+    cost = weight_kg * mat_price
 
     return CostBreakdown(
         component=CostComponent.MATERIAL,
-        quantity=weight_with_scrap,
+        quantity=weight_kg,
         unit_cost=mat_price,
         total_cost=cost,
         description=f"{material_name} {t}mm x {length:.0f}mm x {width:.0f}mm"
@@ -282,13 +277,17 @@ def estimate_tool_wear(profile_calc: ProfileCalculation,
 
 
 def estimate_setup_cost(profile_calc: ProfileCalculation,
-                        setup_rate: float = 350.0) -> CostBreakdown:
-    """Kurulum maliyeti (programlama, takim degistirme, ilk parca testi)."""
-    base = 1.0  # 1 is
+                        setup_rate: float = 350.0,
+                        setup_time_min: float = 30.0) -> CostBreakdown:
+    """Kurulum maliyeti (programlama, takim degistirme, ilk parca testi).
+
+    Varsayilan 30 dk = 1 kurulum; sure arttikca maliyet dogru orantili artar.
+    """
+    base = max(0.0, float(setup_time_min)) / 30.0
     if profile_calc.bend_count > 5:
-        base += 0.5
+        base += 0.25
     if profile_calc.bend_count > 10:
-        base += 0.5
+        base += 0.25
 
     cost = base * setup_rate
 
@@ -297,7 +296,7 @@ def estimate_setup_cost(profile_calc: ProfileCalculation,
         quantity=base,
         unit_cost=setup_rate,
         total_cost=cost,
-        description=f"Programlama + takim kurulumu + ilk parca testi"
+        description=f"Programlama + takim kurulumu + ilk parca testi ({setup_time_min:.0f} dk)"
     )
 
 
@@ -366,7 +365,8 @@ def estimate_total_cost(profile_calc: ProfileCalculation,
                         custom_rates: dict[CostComponent, CostRate] = None,
                         overhead_percent: float = 15.0,
                         profit_margin_percent: float = 20.0,
-                        scrap_rate: float = 0.05) -> CostEstimate:
+                        scrap_rate: float = 0.05,
+                        setup_time_min: float = 30.0) -> CostEstimate:
     """Tam maliyet tahmini."""
 
     rates = custom_rates or DEFAULT_RATES
@@ -381,7 +381,8 @@ def estimate_total_cost(profile_calc: ProfileCalculation,
     estimate.breakdown.append(mat_breakdown)
 
     # 2. Makine suresi
-    machine_hours, machine_breakdown = estimate_machine_time(profile_calc, machine_name)
+    machine_hours, machine_breakdown = estimate_machine_time(
+        profile_calc, machine_name, setup_time_min=setup_time_min)
     estimate.breakdown.append(machine_breakdown)
 
     # 3. Iscilik
@@ -393,7 +394,8 @@ def estimate_total_cost(profile_calc: ProfileCalculation,
     estimate.breakdown.append(tool_breakdown)
 
     # 5. Kurulum
-    setup_breakdown = estimate_setup_cost(profile_calc)
+    setup_breakdown = estimate_setup_cost(
+        profile_calc, setup_time_min=setup_time_min)
     estimate.breakdown.append(setup_breakdown)
 
     # 6. Yukleme/bosaltma
@@ -405,7 +407,8 @@ def estimate_total_cost(profile_calc: ProfileCalculation,
     estimate.breakdown.append(quality_breakdown)
 
     # 8. Hurda
-    scrap_breakdown = estimate_scrap_cost(profile_calc, mat_breakdown)
+    scrap_breakdown = estimate_scrap_cost(
+        profile_calc, mat_breakdown, scrap_rate=max(0.0, scrap_rate))
     estimate.breakdown.append(scrap_breakdown)
 
     # Overhead ve kar hesapla

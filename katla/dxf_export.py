@@ -497,6 +497,54 @@ def export_flat_pattern_dxf(profile_calc: ProfileCalculation,
     return doc.to_string()
 
 
+def export_cone_dxf(cone_res, material_name: str = "", thickness: float = 0.0,
+                    title: str = "Koni acinimi") -> str:
+    """Kesik koni acinimini DXF olarak uret (yay sektoru)."""
+    doc = DxfDocument()
+    r_big = float(cone_res.r_big)
+    r_small = max(0.0, float(cone_res.r_small))
+    if r_big <= 0 or cone_res.sector_deg <= 0:
+        return doc.to_string()
+
+    ang = math.radians(min(359.0, cone_res.sector_deg))
+    a0 = math.pi / 2.0 - ang / 2.0
+    a1 = math.pi / 2.0 + ang / 2.0
+    steps = max(24, int(abs(cone_res.sector_deg) / 3.0) + 1)
+    outer = []
+    for i in range(steps + 1):
+        a = a0 + (a1 - a0) * i / steps
+        outer.append((r_big * math.cos(a), r_big * math.sin(a)))
+
+    if r_small > 0:
+        inner = []
+        for i in range(steps + 1):
+            a = a1 + (a0 - a1) * i / steps
+            inner.append((r_small * math.cos(a), r_small * math.sin(a)))
+        points = outer + inner
+    else:
+        points = outer + [(0.0, 0.0)]
+    doc.add_polyline(points, layer="OUTLINE", color=7, closed=True)
+
+    label_h = label_height(max(r_big * 2.0, 100.0))
+    info_lines = [
+        title,
+        f"Malzeme: {material_name or 'Bilinmiyor'}",
+        f"Kalinlik: {thickness:.2f} mm",
+        f"Sektor acisi: {cone_res.sector_deg:.2f} deg",
+        f"Buyuk yay R: {r_big:.1f} mm",
+        f"Kucuk yay R: {r_small:.1f} mm",
+        f"Hat uzunlugu: {cone_res.slant:.1f} mm",
+        f"Parca: {cone_res.pieces} x {cone_res.sector_per_piece:.2f} deg",
+    ]
+    min_y = min(p[1] for p in points)
+    line_h = label_h * INFO_SATIR_ARALIGI
+    base_y = min_y - label_h * 2.0 - len(info_lines) * line_h
+    for i, line in enumerate(info_lines):
+        doc.add_text(0.0, base_y + i * line_h, line,
+                     height=label_h, layer="INFO", color=4)
+    return doc.to_string()
+
+
 def save_dxf_file(dxf_content: str, path: str) -> bool:
     """DXF dosyasini kaydet."""
     try:

@@ -101,9 +101,10 @@ class TestUi(unittest.TestCase):
         alanlar = []
         for tab in win._tabs:
             if hasattr(tab, "set_unit"):
-                alan = getattr(tab, "thickness", None) or getattr(tab, "t")
+                alan = (getattr(tab, "thickness", None) or getattr(tab, "t", None)
+                        or getattr(tab, "comp_thickness", None))
                 alanlar.append((tab, alan))
-        self.assertEqual(len(alanlar), 7)
+        self.assertEqual(len(alanlar), 8)
         baslangic = {id(field): field.value() for _, field in alanlar}
 
         win._set_unit("inç")
