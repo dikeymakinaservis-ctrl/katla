@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -9,7 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import (
     QApplication, QAbstractItemView, QFileDialog, QFrame, QGridLayout,
-    QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
+    QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox, QPushButton,
     QScrollArea, QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem,
     QVBoxLayout, QWidget, QDialog, QListWidget, QListWidgetItem, QTextEdit,
 )
@@ -30,7 +31,9 @@ from .templates import (
     get_template_manager, get_batch_processor,
 )
 from . import report
-from .preview import Bend3DView, BendPreview, ConePreview, MachineSimView, ProfilePreview
+from .preview import (
+    Bend3DView, BendPreview, CollisionPreview, ConePreview, MachineSimView, ProfilePreview,
+)
 from .widgets import Card, ComboField, Field, FieldRow, SectionLabel, StatTile, WarnBox, hline
 
 INCH = 25.4
@@ -1169,10 +1172,19 @@ class CollisionTab(QWidget):
         right = QVBoxLayout()
         right.setSpacing(14)
 
+        preview_card = Card()
+        preview_layout = QVBoxLayout(preview_card)
+        preview_layout.setContentsMargins(14, 12, 14, 12)
+        preview_layout.setSpacing(6)
+        preview_layout.addWidget(SectionLabel("Çarpışma Görseli"))
+        self.preview = CollisionPreview()
+        preview_layout.addWidget(self.preview)
+        right.addWidget(preview_card, 1)
+
         self.results_text = QTextEdit()
         self.results_text.setReadOnly(True)
         self.results_text.setFont(theme.mono_font(10))
-        self.results_text.setMinimumHeight(400)
+        self.results_text.setMinimumHeight(180)
 
         result_card = Card()
         result_layout = QVBoxLayout(result_card)
@@ -1254,6 +1266,9 @@ class CollisionTab(QWidget):
                 punch_code, die_code, machine_name,
                 upper_holder, lower_holder
             )
+            self.preview.set_scene(self._collision_scene(
+                calc, thickness, radius, punch_code, die_code, report,
+                machine_name or "", upper_holder or "", lower_holder or ""))
 
             # Sonucu goster
             lines = [f"Toplam kontrol: {report.total_checked}"]
@@ -1271,7 +1286,90 @@ class CollisionTab(QWidget):
             self.results_text.setPlainText("\n".join(lines))
 
         except Exception as e:
+            self.preview.set_scene(None)
             self.results_text.setPlainText(f"Hata: {e}")
+
+    def _collision_scene(self, calc, thickness: float, radius: float,
+                         punch_code: str, die_code: str, report,
+                         machine_name: str = "", upper_holder_code: str = "",
+                         lower_holder_code: str = "") -> dict:
+        """Çarpışma raporu için 2B kesit geometrisini hazırlar."""
+        from .collision import (
+            die_polygon, get_tool, holder_polygon, part_profile_polygons,
+            polygon_bbox, punch_polygon,
+        )
+        from .machine import get_machine
+
+        segments = calc.segments
+        parcalar = part_profile_polygons(calc, radius, thickness)
+        dis = parcalar[0] if parcalar else []
+        ic = parcalar[1] if len(parcalar) > 1 else []
+        punch = get_tool(punch_code)
+        die = get_tool(die_code)
+        ust = get_tool(upper_holder_code) if upper_holder_code else None
+        alt = get_tool(lower_holder_code) if lower_holder_code else None
+        makine = get_machine(machine_name) if machine_name else None
+        bendler = [seg for seg in segments[:-1] if seg.angle > 0]
+        bg = [max(0.0, seg.length - 10.0) for seg in bendler]
+
+        px = py = cx = cy = 0.0
+        punch_poly: list = []
+        upper_poly: list = []
+        lower_poly: list = []
+        if bendler:
+            seg = bendler[0]
+            a = math.radians(seg.angle)
+            r_mid = max(0.4, radius + thickness / 2.0)
+            s = r_mid * math.tan(a / 2.0)
+            cx, cy = -s, r_mid
+            px, py = cx, cy + r_mid + 50.0
+            if punch:
+                punch_poly = punch_polygon(punch, px, py, 0.0)
+            if ust:
+                upper_poly = holder_polygon(ust, px, py + 100.0)
+            if alt:
+                lower_poly = holder_polygon(alt, 0.0, -50.0)
+        die_poly = die_polygon(die, 0.0, 0.0) if die else []
+        pbbox = polygon_bbox(dis) if dis else None
+
+        markers = []
+        for c in report.collisions:
+            tur = c.collision_type.value
+            sev = c.severity.value
+            if tur in ("punch_part", "punch_die", "punch_holder"):
+                x, y = px, py
+            elif tur in ("die_part", "die_holder"):
+                x, y = 0.0, 0.0
+            elif tur == "part_backgauge":
+                i = max(0, min(c.step if c.step >= 0 else 0, len(bg) - 1))
+                x, y = (bg[i] if bg else 0.0), 0.0
+            elif tur == "part_machine" and pbbox is not None:
+                x, y = pbbox.max_x, pbbox.max_y
+            else:
+                x, y = cx, cy
+            markers.append((x, y, sev, tur))
+
+        scene = {
+            "part_outer": dis,
+            "part_inner": ic,
+            "die": die_poly,
+            "punch": punch_poly,
+            "upper_holder": upper_poly,
+            "lower_holder": lower_poly,
+            "backgauges": bg,
+            "markers": markers,
+            "punch_code": punch_code,
+            "die_code": die_code,
+            "errors": sum(1 for c in report.collisions if c.severity.value == "error"),
+            "warnings": sum(1 for c in report.collisions if c.severity.value == "warning"),
+            "bends": len(bendler),
+        }
+        if makine is not None:
+            scene["machine"] = {
+                "throat_depth": makine.frame.throat_depth,
+                "daylight": makine.daylight,
+            }
+        return scene
 
     def export_pdf(self, path: str) -> None:
         suffix = "mm" if self._unit == "mm" else "in"
@@ -2393,10 +2491,24 @@ class MaterialTab(QWidget):
 
         self._populate_material_table()
 
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(8)
         btn_add = QPushButton("Yeni Malzeme Ekle")
         btn_add.setObjectName("ghost")
         btn_add.clicked.connect(self.add_material)
-        body.addWidget(btn_add)
+        btn_edit = QPushButton("Düzenle")
+        btn_edit.setObjectName("ghost")
+        btn_edit.clicked.connect(self.edit_material)
+        btn_delete = QPushButton("Sil")
+        btn_delete.setObjectName("ghost")
+        btn_delete.clicked.connect(self.delete_material)
+        btn_price = QPushButton("Fiyat Gir")
+        btn_price.setObjectName("ghost")
+        btn_price.clicked.connect(self.edit_price)
+        for btn in (btn_add, btn_edit, btn_delete, btn_price):
+            btn_row.addWidget(btn)
+        btn_row.addStretch(1)
+        body.addLayout(btn_row)
 
         body.addStretch(1)
         left.addWidget(card, 1)
@@ -2420,9 +2532,8 @@ class MaterialTab(QWidget):
 
         self.comp_grades = QListWidget()
         self.comp_grades.setSelectionMode(QAbstractItemView.SelectionMode.MultiSelection)
-        for grade in ["S235JR", "S355J2", "1.4301", "1.4401", "5754", "6061", "HARDOX450"]:
-            self.comp_grades.addItem(grade)
         price_layout.addWidget(self.comp_grades)
+        self._refresh_comp_grades()
 
         btn_compare = QPushButton("Karşılaştır")
         btn_compare.setObjectName("primary")
@@ -2465,6 +2576,24 @@ class MaterialTab(QWidget):
             self.material_table.setItem(row, 7, QTableWidgetItem(price_str))
 
         self.material_table.resizeColumnsToContents()
+        self._refresh_comp_grades([g.code for g in grades])
+
+    def _refresh_comp_grades(self, codes: list[str] | None = None) -> None:
+        """Karşılaştırma listesini veritabanındaki tüm malzemelerle tazeler."""
+        if not hasattr(self, "comp_grades"):
+            return
+        from .material_db import get_material_database
+        if codes is None:
+            codes = [g.code for g in get_material_database().get_all_grades()]
+        secili = set(self.selected_grades())
+        self.comp_grades.blockSignals(True)
+        self.comp_grades.clear()
+        for code in codes:
+            self.comp_grades.addItem(code)
+        for i in range(self.comp_grades.count()):
+            item = self.comp_grades.item(i)
+            item.setSelected(item.text() in secili)
+        self.comp_grades.blockSignals(False)
 
     def _to_mm(self) -> float:
         return 1.0 if self._unit == "mm" else INCH
@@ -2524,27 +2653,48 @@ class MaterialTab(QWidget):
 
         self.compare_text.setPlainText("\n".join(lines))
 
-    def add_material(self) -> None:
-        """Yeni malzeme nuansini kaydeder ve tabloyu tazeler."""
-        from .material_db import MaterialCategory, MaterialGrade, get_material_database
-        db = get_material_database()
+    def _selected_material_code(self) -> str:
+        row = self.material_table.currentRow()
+        if row < 0:
+            secili = self.material_table.selectedItems()
+            row = secili[0].row() if secili else -1
+        if row < 0:
+            QMessageBox.warning(self, "Malzeme", "Önce tablodan bir malzeme seçin.")
+            return ""
+        item = self.material_table.item(row, 0)
+        return item.text() if item is not None else ""
+
+    def _grade_form(self, title: str, accept_text: str, grade=None):
+        """Malzeme ekleme/düzenleme diyaloğunu gösterir; alanları döndürür."""
+        from .material_db import MaterialCategory
         dlg = QDialog(self)
-        dlg.setWindowTitle("Yeni malzeme ekle")
+        dlg.setWindowTitle(title)
         dlg.setMinimumWidth(360)
         layout = QVBoxLayout(dlg)
         layout.addWidget(QLabel("Kod"))
         kod = QLineEdit()
         kod.setPlaceholderText("ör. S460")
+        if grade is not None:
+            kod.setText(grade.code)
+            kod.setReadOnly(True)
         layout.addWidget(kod)
         layout.addWidget(QLabel("Ad"))
         ad = QLineEdit()
         ad.setPlaceholderText("ör. S460 Yapı Çeliği")
+        if grade is not None:
+            ad.setText(grade.name)
         layout.addWidget(ad)
         kategori = ComboField("Kategori", [c.value for c in MaterialCategory])
         cekme = Field("Çekme dayanımı σb", "MPa", 500.0, 0)
         akma = Field("Akma dayanımı σy", "MPa", 355.0, 0)
         elastisite = Field("Elastisite modülü E", "GPa", 210.0, 0)
         yogunluk = Field("Yoğunluk", "kg/m³", 7850.0, 0)
+        if grade is not None:
+            kategori.set_current_text(grade.category.value)
+            cekme.set_value(grade.tensile_strength)
+            akma.set_value(grade.yield_strength)
+            elastisite.set_value(grade.elastic_modulus)
+            yogunluk.set_value(grade.density)
         for w in (kategori, cekme, akma, elastisite, yogunluk):
             layout.addWidget(w)
         dugmeler = QHBoxLayout()
@@ -2552,16 +2702,31 @@ class MaterialTab(QWidget):
         iptal = QPushButton("İptal")
         iptal.setObjectName("ghost")
         iptal.clicked.connect(dlg.reject)
-        ekle = QPushButton("Ekle")
-        ekle.setObjectName("primary")
-        ekle.clicked.connect(dlg.accept)
+        onay = QPushButton(accept_text)
+        onay.setObjectName("primary")
+        onay.clicked.connect(dlg.accept)
         dugmeler.addWidget(iptal)
-        dugmeler.addWidget(ekle)
+        dugmeler.addWidget(onay)
         layout.addLayout(dugmeler)
         if not dlg.exec():
+            return None
+        return {
+            "code": kod.text().strip(),
+            "name": ad.text().strip(),
+            "category": kategori.current_text(),
+            "tensile": cekme.value(), "yield": akma.value(),
+            "elastic": elastisite.value(), "density": yogunluk.value(),
+        }
+
+    def add_material(self) -> None:
+        """Yeni malzeme nuansini kaydeder ve tabloyu tazeler."""
+        from .material_db import MaterialCategory, MaterialGrade, get_material_database
+        db = get_material_database()
+        veri = self._grade_form("Yeni malzeme ekle", "Ekle")
+        if veri is None:
             return
-        k = kod.text().strip()
-        a = ad.text().strip() or k
+        k = veri["code"]
+        a = veri["name"] or k
         if not k:
             QMessageBox.warning(self, "Yeni malzeme", "Malzeme kodu boş olamaz.")
             return
@@ -2569,11 +2734,83 @@ class MaterialTab(QWidget):
             QMessageBox.warning(self, "Yeni malzeme", f"'{k}' kodu zaten var.")
             return
         db.add_grade(MaterialGrade(
-            code=k, name=a, category=MaterialCategory(kategori.current_text()),
-            tensile_strength=cekme.value(), yield_strength=akma.value(),
-            elastic_modulus=elastisite.value(), density=yogunluk.value()))
+            code=k, name=a, category=MaterialCategory(veri["category"]),
+            tensile_strength=veri["tensile"], yield_strength=veri["yield"],
+            elastic_modulus=veri["elastic"], density=veri["density"]))
         self._populate_material_table()
         self.compare_text.setPlainText(f"Malzeme eklendi: {k} — {a}")
+
+    def edit_material(self) -> None:
+        """Seçili malzeme nuansinin ad ve özelliklerini günceller."""
+        from .material_db import MaterialCategory, MaterialGrade, get_material_database
+        code = self._selected_material_code()
+        if not code:
+            return
+        db = get_material_database()
+        eski = db.get_grade(code)
+        if eski is None:
+            QMessageBox.warning(self, "Malzeme", f"'{code}' bulunamadı.")
+            return
+        veri = self._grade_form("Malzemeyi düzenle", "Kaydet", eski)
+        if veri is None:
+            return
+        ad = veri["name"] or code
+        yeni = MaterialGrade(
+            code=code, name=ad,
+            category=MaterialCategory(veri["category"]),
+            standards=list(eski.standards), equivalents=list(eski.equivalents),
+            density=veri["density"], tensile_strength=veri["tensile"],
+            yield_strength=veri["yield"], elastic_modulus=veri["elastic"],
+            elongation=eski.elongation, hardness_brinell=eski.hardness_brinell,
+            thermal_conductivity=eski.thermal_conductivity,
+            thermal_expansion=eski.thermal_expansion,
+            composition=dict(eski.composition),
+        )
+        db.update_grade(code, yeni)
+        self._populate_material_table()
+        self.compare_text.setPlainText(f"Malzeme güncellendi: {code} — {ad}")
+
+    def delete_material(self) -> None:
+        """Seçili malzeme nuansini siler."""
+        from .material_db import get_material_database
+        code = self._selected_material_code()
+        if not code:
+            return
+        cevap = QMessageBox.question(
+            self, "Malzeme sil",
+            f"'{code}' malzemesini silmek istediğinize emin misiniz?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if cevap != QMessageBox.StandardButton.Yes:
+            return
+        db = get_material_database()
+        if not db.remove_grade(code):
+            QMessageBox.warning(self, "Malzeme", f"'{code}' bulunamadı.")
+            return
+        self._populate_material_table()
+        self.compare_text.setPlainText(f"Malzeme silindi: {code}")
+
+    def edit_price(self) -> None:
+        """Seçili malzemenin TL/kg fiyatını günceller."""
+        from .material_db import get_material_database
+        code = self._selected_material_code()
+        if not code:
+            return
+        db = get_material_database()
+        if db.get_grade(code) is None:
+            QMessageBox.warning(self, "Malzeme", f"'{code}' bulunamadı.")
+            return
+        mevcut = db.get_best_price(code)
+        baslangic = mevcut.price if mevcut else 85.0
+        fiyat, ok = QInputDialog.getDouble(
+            self, "Malzeme fiyatı", f"{code} için fiyat (TL/kg):",
+            baslangic, 0.0, 1000000.0, 2)
+        if not ok:
+            return
+        db.set_material_price(code, fiyat)
+        self._populate_material_table()
+        self.compare_text.setPlainText(
+            f"Fiyat güncellendi: {code} — {fiyat:,.2f} TL/kg")
 
     def export_pdf(self, path: str) -> None:
         lines = []

@@ -176,11 +176,29 @@ class MaterialDatabase:
             try:
                 data = json.loads(self.path.read_text(encoding="utf-8"))
                 for k, v in data.get("grades", {}).items():
-                    self.grades[k] = MaterialGrade(**v)
+                    veri = dict(v)
+                    if isinstance(veri.get("category"), str):
+                        try:
+                            veri["category"] = MaterialCategory(veri["category"])
+                        except ValueError:
+                            veri["category"] = MaterialCategory.SPECIAL
+                    self.grades[k] = MaterialGrade(**veri)
                 for k, v in data.get("suppliers", {}).items():
-                    self.suppliers[k] = Supplier(**v)
+                    veri = dict(v)
+                    if isinstance(veri.get("type"), str):
+                        try:
+                            veri["type"] = SupplierType(veri["type"])
+                        except ValueError:
+                            veri["type"] = SupplierType.LOCAL
+                    self.suppliers[k] = Supplier(**veri)
                 for k, v in data.get("prices", {}).items():
-                    self.prices[k] = PriceEntry(**v)
+                    veri = dict(v)
+                    if isinstance(veri.get("unit"), str):
+                        try:
+                            veri["unit"] = PriceUnit(veri["unit"])
+                        except ValueError:
+                            veri["unit"] = PriceUnit.KG
+                    self.prices[k] = PriceEntry(**veri)
                 for k, v in data.get("stock", {}).items():
                     self.stock[k] = StockItem(**v)
                 for k, v in data.get("purchase_orders", {}).items():
@@ -471,6 +489,32 @@ class MaterialDatabase:
     def get_grade(self, code: str) -> Optional[MaterialGrade]:
         return self.grades.get(code)
 
+    def update_grade(self, code: str, grade: MaterialGrade) -> Optional[MaterialGrade]:
+        """Var olan malzeme nuansini gunceller; kod degisirse fiyatlar da tasinir."""
+        if code not in self.grades:
+            return None
+        if grade.code != code:
+            del self.grades[code]
+            for p in self.prices.values():
+                if p.material_grade == code:
+                    p.material_grade = grade.code
+            for s in self.stock.values():
+                if s.material_grade == code:
+                    s.material_grade = grade.code
+        self.grades[grade.code] = grade
+        self.save()
+        return grade
+
+    def remove_grade(self, code: str) -> bool:
+        """Malzeme nuansini ve ona bagli fiyat kayitlarini siler."""
+        if code not in self.grades:
+            return False
+        del self.grades[code]
+        for pid in [k for k, p in self.prices.items() if p.material_grade == code]:
+            del self.prices[pid]
+        self.save()
+        return True
+
     def get_all_grades(self) -> list[MaterialGrade]:
         return list(self.grades.values())
 
@@ -509,6 +553,32 @@ class MaterialDatabase:
         self.prices[price.id] = price
         self.save()
         return price
+
+    def set_material_price(self, material_grade: str, price: float) -> Optional[PriceEntry]:
+        """Malzemenin TL/kg fiyatini yazar; yoksa yeni fiyat kaydi acar."""
+        if self.get_grade(material_grade) is None:
+            return None
+        mevcut = next((p for p in self.prices.values()
+                       if p.material_grade == material_grade), None)
+        if mevcut is not None:
+            mevcut.price = float(price)
+            mevcut.currency = "TL"
+            mevcut.unit = PriceUnit.KG
+            mevcut.thickness_min = 0.0
+            mevcut.thickness_max = max(1000.0, mevcut.thickness_max)
+            mevcut.width_min = 0.0
+            mevcut.width_max = max(10000.0, mevcut.width_max)
+            self.save()
+            return mevcut
+        entry = PriceEntry(
+            id=f"PRC-{uuid.uuid4().hex[:6].upper()}",
+            material_grade=material_grade,
+            thickness_min=0.0, thickness_max=1000.0,
+            width_min=0.0, width_max=10000.0,
+            supplier_id="", price=float(price), unit=PriceUnit.KG,
+            currency="TL", notes="Elle girildi",
+        )
+        return self.add_price(entry)
 
     def get_price(self, price_id: str) -> Optional[PriceEntry]:
         return self.prices.get(price_id)

@@ -165,7 +165,7 @@ seçili ponsan/kalıp/tutucular, çarpışma, optimizasyon, maliyet, simülasyon
 
 ```powershell
 $env:QT_QPA_PLATFORM="offscreen"
-python -m unittest discover -s tests -p "test_*.py" -v   # 107 test
+python -m unittest discover -s tests -p "test_*.py" -v   # 110 test
 ```
 
 Testler: çekirdek matematik, profil/takım/makine veritabanı, DXF, ESA föy,

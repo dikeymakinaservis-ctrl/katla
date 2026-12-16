@@ -237,6 +237,9 @@ class TestUi(unittest.TestCase):
                       for r in range(tab.material_table.rowCount())]
             self.assertIn("T600", kodlar)
             self.assertEqual(len(kodlar), len(db.get_all_grades()))
+            karsilastirma = [tab.comp_grades.item(i).text()
+                             for i in range(tab.comp_grades.count())]
+            self.assertIn("T600", karsilastirma)
 
             # 2) Bos kod: uyari cikar, yeni kayit olmaz.
             onceki = len(db.get_all_grades())

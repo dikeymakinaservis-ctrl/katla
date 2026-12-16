@@ -418,3 +418,19 @@ Hepsi ekransız sınama betiğiyle tek tek doğrulandı; kod değiştirilmedi.
 - **Profil CNC takımları**: Profil sekmesine kendi ponsan ve kalıp seçimi
   eklendi. CNC ve ESA çıktıları profil sekmesinde seçili takımları kullanıyor;
   şablon uygulaması da bu takımları yazıyor.
+
+---
+
+## 11. 2026-12-16 kalan P1 düzeltmeleri
+
+§8'de kalan iki P1 maddesi düzeltildi; 110 test geçiyor.
+
+- **Malzeme düzenleme, silme ve fiyat**: Malzeme sekmesine Düzenle, Sil ve
+  Fiyat Gir düğmeleri eklendi. Malzeme özellikleri güncellenebiliyor, malzeme
+  silinebiliyor (bağlı fiyat kayıtları da siliniyor) ve TL/kg fiyatı
+  yazılabiliyor. Yeni malzeme ve fiyat karşılaştırma listesinde hemen görünüyor.
+  Veritabanı kaydı kategori/tür/birim enum değerlerini geri yükleyerek kalıcı
+  oluyor.
+- **Çarpışma raporu çizimi**: Çarpışma sekmesine kesit çizimi eklendi. Parça
+  profili, ponsan, kalıp, tutucu, dayama parmakları, makine boğazı ve çarpışma
+  işaretleri çiziliyor. Hata ve uyarı sayıları çizimde görünüyor.

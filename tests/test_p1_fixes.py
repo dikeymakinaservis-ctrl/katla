@@ -176,5 +176,109 @@ class TestProfileCncToolsP1(unittest.TestCase):
         self.assertIn("$TOOL_DIE=PR-D16", metin)
 
 
+class TestCollisionDrawingP1(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setStyleSheet(theme.qss())
+
+    def test_collision_tab_has_scene_and_draws(self):
+        win = MainWindow()
+        col = win.collision_tab
+        idx = col.die.combo.findText("PR-D04")
+        if idx >= 0:
+            col.die.combo.setCurrentIndex(idx)
+        col.check_collisions()
+        scene = col.preview._scene
+        self.assertIsNotNone(scene)
+        self.assertTrue(scene["part_outer"])
+        self.assertTrue(scene["die"])
+        self.assertTrue(scene["punch"])
+        self.assertTrue(scene["backgauges"])
+        self.assertTrue(scene["markers"], "çarpışma işareti çizilmedi")
+        pix = col.preview.grab()
+        self.assertFalse(pix.isNull())
+        self.assertGreater(pix.width(), 50)
+        self.assertGreater(pix.height(), 50)
+
+
+class TestMaterialEditP1(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+        cls.app.setStyleSheet(theme.qss())
+
+    def test_database_edit_delete_price_persist(self):
+        from katla.material_db import MaterialDatabase, MaterialCategory
+        with tempfile.TemporaryDirectory() as tmp:
+            yol = Path(tmp) / "materials.json"
+            db = MaterialDatabase(path=yol)
+            eski = db.get_grade("S235JR")
+            self.assertIsNotNone(eski)
+            eski.name = "S235 Yeni Ad"
+            db.update_grade("S235JR", eski)
+            self.assertEqual(db.get_grade("S235JR").name, "S235 Yeni Ad")
+            db.set_material_price("S235JR", 123.45)
+            self.assertAlmostEqual(db.get_best_price("S235JR").price, 123.45)
+            # Yeni malzeme + fiyat, dosyadan geri okunur.
+            from katla.material_db import MaterialGrade
+            db.add_grade(MaterialGrade(
+                code="T700", name="T700 Deneme", category=MaterialCategory.SPECIAL,
+                tensile_strength=700, yield_strength=600, elastic_modulus=210,
+                density=7850))
+            db.set_material_price("T700", 99.0)
+            tekrar = MaterialDatabase(path=yol)
+            self.assertIsNotNone(tekrar.get_grade("T700"))
+            self.assertAlmostEqual(tekrar.get_best_price("T700").price, 99.0)
+            self.assertTrue(tekrar.remove_grade("T700"))
+            self.assertIsNone(tekrar.get_grade("T700"))
+            self.assertIsNone(tekrar.get_best_price("T700"))
+
+    def test_material_tab_edit_price_delete(self):
+        from katla.material_db import MaterialDatabase
+        from katla.views import MaterialTab
+        with tempfile.TemporaryDirectory() as tmp:
+            db = MaterialDatabase(path=Path(tmp) / "materials.json")
+            with mock.patch("katla.material_db.get_material_database",
+                            return_value=db):
+                tab = MaterialTab()
+                # Düzenle
+                row = next(r for r in range(tab.material_table.rowCount())
+                           if tab.material_table.item(r, 0).text() == "S235JR")
+                tab.material_table.selectRow(row)
+
+                def onayla(dlg):
+                    from PySide6.QtWidgets import QLineEdit
+                    for edit in dlg.findChildren(QLineEdit):
+                        if edit.placeholderText().startswith("ör. S460 Yapı"):
+                            edit.setText("S235 Düzenlendi")
+                    for btn in dlg.findChildren(QPushButton):
+                        if btn.text() == "Kaydet":
+                            btn.click()
+                            break
+                    else:
+                        dlg.accept()
+                    return dlg.result()
+
+                with mock.patch.object(QDialog, "exec", new=onayla):
+                    tab.edit_material()
+                self.assertEqual(db.get_grade("S235JR").name, "S235 Düzenlendi")
+                # Fiyat
+                with mock.patch.object(QInputDialog, "getDouble",
+                                       return_value=(123.45, True)):
+                    tab.edit_price()
+                self.assertAlmostEqual(db.get_best_price("S235JR").price, 123.45)
+                # Sil
+                cevap = QMessageBox.StandardButton.Yes
+                with mock.patch.object(QMessageBox, "question", return_value=cevap):
+                    tab.delete_material()
+                self.assertIsNone(db.get_grade("S235JR"))
+                kodlar = [tab.material_table.item(r, 0).text()
+                          for r in range(tab.material_table.rowCount())]
+                self.assertNotIn("S235JR", kodlar)
+                self.assertNotIn("S235JR", [tab.comp_grades.item(i).text()
+                                            for i in range(tab.comp_grades.count())])
+
+
 if __name__ == "__main__":
     unittest.main()
